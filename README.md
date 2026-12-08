@@ -1,0 +1,116 @@
+# AttenSight AI
+CNN-Based Student Attentiveness and Drowsiness Monitoring System
+
+## Project Description
+
+AttenSight AI is an intelligent student monitoring system that uses Convolutional Neural Networks (CNN) and computer vision to detect whether a student's eyes are open or closed through a webcam.
+
+The system continuously analyzes eye activity to identify possible signs of drowsiness, generates real-time alerts, calculates an attention score, and visualizes session performance through interactive graphs.
+
+Built using Python and Streamlit, the application provides a simple way to monitor visual alertness and understand attention patterns during study sessions.
+
+## Key Features
+- Real-time open/closed eye detection
+- CNN-based image classification
+- Drowsiness warnings
+- Attention score calculation
+- Session-wise attention graphs
+- Live webcam integration
+  
+## Technology Stack
+Python TensorFlow/Keras CNN OpenCV Streamlit NumPy Matplotlib
+
+## Files
+
+```
+student_attentiveness/
+├── mrlEyes_2018_01/                 <- dataset
+├── student_attentiveness.ipynb      <- training + testing
+├── app.py                           <- Streamlit web app
+├── haarcascade_frontalface_alt2.xml <- face finder file (keep it next to app.py)
+├── requirements.txt
+├── eye_model.keras                  <- created by the notebook (step 8)
+├── eye_weights.npz                  <- created by the notebook (step 8), used by the app
+├── my_photos/                       <- created by the app (Calibrate tab)
+└── my_head.npz                      <- created by the app (Calibrate tab)
+```
+
+## How to run
+
+1. Install once: `pip install -r requirements.txt`
+2. Open `student_attentiveness.ipynb` and click **Run All**.
+   It trains, tests, and saves `eye_model.keras` and `eye_weights.npz`.
+   (TensorFlow is needed only in the notebook. The app does not use it.)
+3. Open a terminal **in the project folder** (where `app.py` is) and start the app: `python -m streamlit run app.py`
+4. The browser opens at `http://localhost:8501`. Press Ctrl + C in the terminal to stop.
+
+If you ran an older notebook, run the new one again. The app needs the new `eye_weights.npz`.
+
+## The 4 tabs of the app
+
+| Tab | What it does |
+|---|---|
+| **Live webcam** | Live video, drowsy warning, attention score, session graph, many students |
+| **Webcam photo** | Click **Take photo**: one webcam photo, with the result for every face |
+| **Upload photo** | Upload a face photo (or a single eye image like the dataset) |
+| **Calibrate (my photos)** | Collect your eye photos and train the last layer on them for your camera |
+
+### Using the live webcam
+1. Tick **Start webcam**. Every face gets a box and two small eye boxes.
+   Green = open, red = closed, **DROWSY** = closed longer than the slider time.
+2. Use the slider to choose how many seconds of closed eyes give a warning (default 2).
+   A normal blink is far shorter, so blinks do not trigger it.
+3. **Attention score** = % of time students had open eyes in the last 60 seconds.
+4. Untick the box to stop. You get the **session graph**, the session average, and a CSV download.
+
+How it stays steady:
+- Results are smoothed over a few frames, so the label does not flicker.
+- A face must be seen several times before it counts, so random false faces are ignored.
+- Each student is followed from frame to frame, so "Student 1" stays Student 1.
+
+For best results: good light in front of you (not behind), face the camera, keep your face about
+an arm's length away, and keep eyes visible (no hair or glare on glasses).
+
+This works when you run the app on your own computer, because it opens that computer's webcam.
+
+### Making it match your camera (Calibrate tab)
+The dataset is infrared eye photos, so a normal webcam looks different. Fix it in 2 minutes:
+1. Choose **open**, click **Start collecting**, look at the camera.
+2. Choose **closed**, click **Start collecting**, keep your eyes closed.
+3. Click **Train on my photos**, then refresh the page. "Calibration is ON" appears.
+4. Use **Reset calibration** to go back to the original model.
+
+Collect in different light (day, lamp) for better results. You can also run the notebook again:
+step 4b adds everything in `my_photos` to the training data.
+
+## What is inside the model (for your report)
+1. Eye image → grayscale → 64 x 64 → light blur (removes noise) → equalize (fixes brightness and contrast).
+2. Training adds random flip, rotation, zoom, contrast and noise, so the model copes with different cameras.
+3. CNN: 2 x (Conv2D + MaxPooling) → Flatten → Dense → Dropout → Dense (sigmoid).
+4. Test people are never used for training, so the test score is honest.
+
+Results from my test runs (yours will differ a little):
+- Held-out people, dataset images: about 90 to 95%.
+- Simulated "other camera" images (darker, blurred, noisy, shifted): about 83% with this version
+  against about 65% for a model without equalization and augmentation. This is a simulation,
+  not a real webcam test.
+
+## Troubleshooting
+
+| Problem | Fix |
+|---|---|
+| `eye_weights.npz not found` or "old notebook" message | Run the new notebook (step 8) |
+| Page stays on "Running ..." / loads very slowly | Close old browser tabs and old terminals running Streamlit (Ctrl + C), then start again from the project folder. Make sure `haarcascade_frontalface_alt2.xml` is next to `app.py`. The first start can take about 30 seconds while libraries load |
+| Webcam does not start / "Could not open the webcam" | Only ONE program can use the camera at a time. Close Zoom / Teams and any browser tab with a camera icon or red dot on it. Then try again. The app tries cameras 0, 1 and 2 by itself. Windows: Settings → Privacy → Camera → allow desktop apps |
+| "No face found" | More light in front of you, sit a bit closer, look at the camera |
+| Open / closed is often wrong | Use the **Calibrate** tab |
+| Warning comes too early or too late | Change the slider (seconds) |
+| MemoryError in the notebook | Lower `400` to `200` in step 2 |
+| Slow with many faces | Fewer students in the frame |
+
+## Limits (say them honestly)
+- The model learned from infrared close-up photos, so normal webcams can be less accurate. Calibration helps.
+- The face finder is a simple classic one (Haar). It can miss side faces, masks and very dark rooms.
+- Closed eyes do not always mean inattentive (looking down at notes). That is why we need a few seconds.
+- Monitoring students needs their permission (privacy). The app does not save video.
+- This is a learning project, not a certified safety system.
