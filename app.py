@@ -1,47 +1,35 @@
 import os
 import time
-import threading
-from collections import deque
-
-import av
 import cv2
 import numpy as np
 import pandas as pd
 import streamlit as st
-from numpy.lib.stride_tricks import sliding_window_view
+import av
+import threading
 from streamlit_webrtc import webrtc_streamer, WebRtcMode
-from streamlit_autorefresh import st_autorefresh
+from numpy.lib.stride_tricks import sliding_window_view
 
-# ---------------- Page setup ----------------
-st.set_page_config(
-    page_title="Student Attentiveness Monitor",
-    page_icon="👁️",
-    layout="wide",
-)
+size = 64   # eye image size (same as the notebook)
 
-SIZE = 64
-MODEL_FILE = "eye_weights.npz"
-CALIBRATION_FILE = "my_head.npz"
+st.set_page_config(page_title="Student Attentiveness Monitor", page_icon="👁️", layout="wide")
 
-# ---------------- Styling/helpers ----------------
-def html(text):
+
+# ---------- Small helpers to show HTML (the design is in style.css) ----------
+def html(text):                       # squeeze spaces so Markdown does not break the HTML
     return " ".join(text.split())
 
-
-def show(box, text):
+def show(box, text):                  # box = st or an st.empty() placeholder
     box.markdown(html(text), unsafe_allow_html=True)
 
-
 if os.path.exists("style.css"):
-    with open("style.css", "r", encoding="utf-8") as css_file:
-        show(st, "<style>" + css_file.read() + "</style>")
+    show(st, "<style>" + open("style.css").read() + "</style>")
 
 show(st, """
 <div class="hero">
   <h1>👁️ <span class="grad">AttenSight AI</span></h1>
-  <p>A CNN estimates eye state and displays possible drowsiness indicators.</p>
+  <p>A CNN watches the eyes and warns when a student looks drowsy.</p>
   <div class="pipeline">
-    <span class="chip">📷 Browser camera</span><span class="arrow">→</span>
+    <span class="chip">📷 Webcam</span><span class="arrow">→</span>
     <span class="chip">⚫ Grayscale</span><span class="arrow">→</span>
     <span class="chip">🙂 Face</span><span class="arrow">→</span>
     <span class="chip">👁️ Eyes</span><span class="arrow">→</span>
@@ -51,472 +39,538 @@ show(st, """
 </div>
 """)
 
-# ---------------- Load model ----------------
-if not os.path.exists(MODEL_FILE):
-    st.error(f"{MODEL_FILE} was not found. Add the model file to the GitHub repository.")
+
+# ---------- Load the model numbers saved by the notebook ----------
+# The app uses only NumPy, so it does NOT need TensorFlow.
+if not os.path.exists("eye_weights.npz"):
+    st.error("eye_weights.npz not found. Run the notebook first (step 8 saves it).")
     st.stop()
 
-try:
-    with np.load(MODEL_FILE) as saved:
-        if "version" not in saved.files:
-            st.error("eye_weights.npz is from an older notebook. Regenerate it using the current notebook.")
-            st.stop()
-        weights = [saved[f"arr_{i}"] for i in range(8)]
-except Exception as exc:
-    st.error(f"Could not load {MODEL_FILE}: {exc}")
+saved = np.load("eye_weights.npz")
+if "version" not in saved.files:
+    st.error("eye_weights.npz is from an old notebook. Run the new notebook again (step 8).")
     st.stop()
+weights = [saved["arr_" + str(i)] for i in range(8)]    # 4 layers x (weights, bias)
 
+# last layer: use the one calibrated on my photos if it exists
 head_w, head_b = weights[6], weights[7]
-calibrated = os.path.exists(CALIBRATION_FILE)
+calibrated = os.path.exists("my_head.npz")
 if calibrated:
-    try:
-        with np.load(CALIBRATION_FILE) as mine:
-            head_w, head_b = mine["w"], mine["b"]
-    except Exception as exc:
-        st.warning(f"Could not load calibration file; using notebook model. Details: {exc}")
-        calibrated = False
+    mine = np.load("my_head.npz")
+    head_w, head_b = mine["w"], mine["b"]
 
-# ---------------- OpenCV face detector ----------------
-if not hasattr(cv2, "CascadeClassifier") or not hasattr(cv2, "data"):
-    st.error(
-        "OpenCV is not installed correctly. Keep only opencv-python-headless "
-        "in requirements.txt, then reboot the Streamlit app."
-    )
+# face finder: uses the file next to app.py (or the one inside OpenCV)
+
+if not hasattr(cv2, "CascadeClassifier"):
+    st.error("Incorrect OpenCV installation. Reinstall opencv-python-headless.")
     st.stop()
-
 cascade_file = os.path.join(
-    cv2.data.haarcascades, "haarcascade_frontalface_default.xml"
+    cv2.data.haarcascades,
+    "haarcascade_frontalface_default.xml"
 )
 face_detector = cv2.CascadeClassifier(cascade_file)
 if face_detector.empty():
-    st.error(f"Could not load the Haar Cascade file: {cascade_file}")
+    st.error("Could not load Haar Cascade: " + cascade_file)
     st.stop()
 
-# ---------------- Sidebar settings ----------------
+# ---------- Sidebar: settings ----------
 with st.sidebar:
     st.markdown("### ⚙️ Settings")
     warn_after = st.slider("Drowsy warning after (seconds)", 1, 10, 2)
+    camera_choice = st.selectbox("Camera", ["Auto", "0", "1", "2"])
     mirror = st.toggle("Mirror view (like a selfie)", value=True)
     show_eyes = st.toggle("Show eye boxes", value=True)
+
     st.markdown("### 🧠 Model")
     st.success("CNN loaded")
     st.info("Calibration: ON" if calibrated else "Calibration: OFF (notebook model)")
-    st.markdown("### 💡 Tips")
-    st.caption(
-        "Allow camera access in your browser. Use good front lighting and face "
-        "the camera. WebRTC uses your browser camera, not the cloud server webcam."
-    )
 
-# ---------------- CNN ----------------
-def conv_relu(x, w, b):
+    st.markdown("### 💡 Tips")
+    st.caption("Light in front of you, not behind. Face the camera, about an arm's length away. "
+               "Only one app can use the camera at a time.")
+
+
+# ---------- Webcam ----------
+CAMERA_HELP = ("Could not open the webcam. Close other apps or browser tabs that use the camera "
+               "(Zoom, Teams, camera sites), check Windows Settings > Privacy > Camera, then try again.")
+
+# Browser camera bridge: Streamlit Cloud cannot access the visitor's local
+# webcam through cv2.VideoCapture. WebRTC requests camera permission in the browser.
+class _BrowserVideoProcessor:
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.latest_frame = None
+        self.frame_number = 0
+
+    def recv(self, video_frame):
+        frame = video_frame.to_ndarray(format="bgr24")
+        with self.lock:
+            self.latest_frame = frame.copy()
+            self.frame_number += 1
+        return av.VideoFrame.from_ndarray(frame, format="bgr24")
+
+
+class _BrowserCamera:
+    def __init__(self, context):
+        self.context = context
+        self.last_frame_number = 0
+
+    def read(self):
+        # Wait for a fresh frame from the browser instead of reading a server webcam.
+        deadline = time.time() + 60
+        while time.time() < deadline:
+            processor = self.context.video_processor
+            if processor is not None:
+                with processor.lock:
+                    if (processor.latest_frame is not None
+                            and processor.frame_number > self.last_frame_number):
+                        frame = processor.latest_frame.copy()
+                        self.last_frame_number = processor.frame_number
+                        return True, frame
+            time.sleep(0.03)
+        return False, None
+
+    def release(self):
+        try:
+            self.context.stop()
+        except Exception:
+            pass
+
+
+def open_camera():
+    # A unique key allows each camera workflow to create its own browser stream.
+    if "_browser_camera_key" not in st.session_state:
+        st.session_state["_browser_camera_key"] = 0
+    st.session_state["_browser_camera_key"] += 1
+    key = "attensight_browser_camera_" + str(st.session_state["_browser_camera_key"])
+
+    context = webrtc_streamer(
+        key=key,
+        mode=WebRtcMode.SENDRECV,
+        video_processor_factory=_BrowserVideoProcessor,
+        media_stream_constraints={"video": True, "audio": False},
+        rtc_configuration={
+            "iceServers": [{"urls": ["stun:stun.l.google.com:19302"]}]
+        },
+        async_processing=True,
+    )
+    # The visitor may need a moment to press Start and grant browser permission.
+    return _BrowserCamera(context)
+
+
+# ---------- The CNN written with NumPy (same layers as the notebook) ----------
+def conv_relu(x, w, b):                       # Conv2D (3x3) + ReLU
     windows = sliding_window_view(x, (3, 3), axis=(0, 1))
     return np.maximum(np.einsum("hwcij,ijcf->hwf", windows, w) + b, 0)
 
-
-def max_pool(x):
+def max_pool(x):                              # MaxPooling2D (2x2)
     h, w, c = x.shape
     x = x[: h // 2 * 2, : w // 2 * 2]
     return x.reshape(h // 2, 2, w // 2, 2, c).max(axis=(1, 3))
 
-
+# CNN up to the last layer: gives 64 numbers that describe the eye
 def features(eye):
-    if eye is None or eye.size == 0:
-        raise ValueError("Empty eye crop")
-    if eye.ndim == 3:
-        eye = cv2.cvtColor(eye, cv2.COLOR_BGR2GRAY)
-    x = cv2.resize(eye, (SIZE, SIZE))
-    x = cv2.GaussianBlur(x, (3, 3), 0)
-    x = cv2.equalizeHist(x)
-    x = x.astype("float32").reshape(SIZE, SIZE, 1) / 255.0
+    x = cv2.resize(eye, (size, size))
+    x = cv2.GaussianBlur(x, (3, 3), 0)        # remove camera noise (same as notebook)
+    x = cv2.equalizeHist(x)                   # fix brightness / contrast (same as notebook)
+    x = x.astype("float32").reshape(size, size, 1) / 255.0
     x = max_pool(conv_relu(x, weights[0], weights[1]))
     x = max_pool(conv_relu(x, weights[2], weights[3]))
     return np.maximum(x.reshape(-1) @ weights[4] + weights[5], 0)
 
-
+# chance (0 to 1) that one eye image is open
 def eye_open_chance(eye):
     z = features(eye) @ head_w + head_b
-    return float(1.0 / (1.0 + np.exp(-np.clip(np.asarray(z).reshape(-1)[0], -50, 50))))
+    return float(1 / (1 + np.exp(-np.clip(z[0], -50, 50))))
 
 
-# ---------------- Face and eye detection ----------------
+# ---------- Face and eye finding ----------
+# finds faces; ignores tiny faces and flat areas (blank wall)
 def find_faces(gray):
-    faces = face_detector.detectMultiScale(
-        gray, scaleFactor=1.1, minNeighbors=8, minSize=(60, 60)
-    )
-    good = [
-        (int(x), int(y), int(w), int(h))
-        for x, y, w, h in faces
-        if gray[y:y + h, x:x + w].std() > 20
-    ]
-    return sorted(good, key=lambda face: face[0])
+    faces = face_detector.detectMultiScale(gray, 1.1, 8, minSize=(60, 60))
+    good = [(x, y, w, h) for (x, y, w, h) in faces if gray[y:y + h, x:x + w].std() > 20]
+    return sorted(good, key=lambda f: f[0])      # left to right
 
-
+# the two square boxes around the eyes of a face
 def eye_boxes(x, y, w, h):
-    side = max(10, int(0.30 * w))
-    return [
-        (int(x + fx * w - side / 2), int(y + 0.37 * h - side / 2), side)
-        for fx in (0.30, 0.70)
-    ]
+    side = int(0.30 * w)
+    boxes = []
+    for fx in (0.30, 0.70):
+        boxes.append((int(x + fx * w - side / 2), int(y + 0.37 * h - side / 2), side))
+    return boxes
 
-
+# cuts the eyes out of the gray image (returns [] if an eye is outside the picture)
 def cut_eyes(gray, x, y, w, h):
     crops = []
-    height, width = gray.shape[:2]
-    for ex, ey, side in eye_boxes(x, y, w, h):
-        x1, y1 = max(ex, 0), max(ey, 0)
-        x2, y2 = min(ex + side, width), min(ey + side, height)
-        crop = gray[y1:y2, x1:x2]
+    for (ex, ey, s) in eye_boxes(x, y, w, h):
+        crop = gray[max(ey, 0): ey + s, max(ex, 0): ex + s]
         if crop.shape[0] < 10 or crop.shape[1] < 10:
             return []
         crops.append(crop)
     return crops
 
-
+# chance that a face has open eyes (average of both eyes), or None
 def face_open_chance(gray, x, y, w, h):
     crops = cut_eyes(gray, x, y, w, h)
-    if len(crops) != 2:
+    if len(crops) < 2:
         return None
-    return (eye_open_chance(crops[0]) + eye_open_chance(crops[1])) / 2.0
+    return (eye_open_chance(crops[0]) + eye_open_chance(crops[1])) / 2
 
-
-def draw_face(frame, x, y, w, h, color, label, draw_eyes=True):
+# draws the face box (and the eye boxes) on the picture
+def draw_face(frame, x, y, w, h, color, text, eyes=True):
     cv2.rectangle(frame, (x, y), (x + w, y + h), color, 2)
-    if draw_eyes:
-        for ex, ey, side in eye_boxes(x, y, w, h):
-            cv2.rectangle(frame, (ex, ey), (ex + side, ey + side), color, 1)
-    cv2.putText(
-        frame, label, (x, max(y - 8, 18)),
-        cv2.FONT_HERSHEY_SIMPLEX, 0.6, color, 2
-    )
+    if eyes:
+        for (ex, ey, s) in eye_boxes(x, y, w, h):
+            cv2.rectangle(frame, (ex, ey), (ex + s, ey + s), color, 1)
+    cv2.putText(frame, text, (x, max(y - 8, 15)), cv2.FONT_HERSHEY_SIMPLEX, 0.6, color, 2)
 
 
-def classify_frame(frame):
-    """Return annotated BGR frame and per-frame face results."""
-    output = frame.copy()
-    gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
-    results = []
-    for index, (x, y, w, h) in enumerate(find_faces(gray), start=1):
-        chance = face_open_chance(gray, x, y, w, h)
-        if chance is None:
-            continue
-        state = "OPEN" if chance >= 0.5 else "CLOSED"
-        color = (0, 200, 0) if state == "OPEN" else (0, 0, 255)
-        draw_face(output, x, y, w, h, color, f"Person {index}: {state}", show_eyes)
-        results.append({"id": index, "score": chance, "state": state, "box": (x, y, w, h)})
-    return output, results, gray
+# ---------- HTML pieces for the dashboard ----------
+CAM_OFF = ('<div class="cam-off"><div class="scan"></div><div class="icon">📷</div>'
+           '<h3>Camera is off</h3><div class="muted">Switch on “Start webcam” to begin</div></div>')
+BADGE_LIVE = '<span class="badge live"><span class="dot"></span>LIVE</span>'
+BADGE_OFF = '<span class="badge off">● CAMERA OFF</span>'
 
+def alert_html(kind, text):               # kind: ok, warn or none
+    return '<div class="alert ' + kind + '">' + text + '</div>'
 
-# ---------------- Dashboard HTML ----------------
-CAM_OFF = (
-    '<div class="cam-off"><div class="scan"></div><div class="icon">📷</div>'
-    '<h3>Camera is off</h3><div class="muted">Press Start webcam and allow browser camera access.</div></div>'
-)
-
-
-def alert_html(kind, message):
-    return f'<div class="alert {kind}">{message}</div>'
-
-
+# animated circle with the attention score (percent = None shows "--")
 def ring_html(percent):
     color = "#22C55E" if (percent or 0) >= 70 else "#F59E0B" if (percent or 0) >= 40 else "#EF4444"
-    circumference = 2 * 3.1416 * 52
-    offset = circumference * (1 - (percent or 0) / 100)
-    number = "--" if percent is None else f"{percent}%"
-    return (
-        f'<div class="ring"><svg width="170" height="170" viewBox="0 0 120 120">'
-        f'<circle class="track" cx="60" cy="60" r="52" fill="none" stroke-width="10"/>'
-        f'<circle class="bar" cx="60" cy="60" r="52" fill="none" stroke-width="10" '
-        f'stroke="{color}" stroke-dasharray="{circumference:.1f}" '
-        f'stroke-dashoffset="{offset:.1f}" transform="rotate(-90 60 60)"/>'
-        f'<text x="60" y="66" text-anchor="middle" class="ring-num">{number}</text></svg>'
-        f'<div class="ring-label">Attention score (recent frames)</div></div>'
-    )
+    circle = 2 * 3.1416 * 52
+    offset = circle * (1 - (percent or 0) / 100)
+    number = "--" if percent is None else str(percent) + "%"
+    return (f'<div class="ring"><svg width="170" height="170" viewBox="0 0 120 120">'
+            f'<circle class="track" cx="60" cy="60" r="52" fill="none" stroke-width="10"/>'
+            f'<circle class="bar" cx="60" cy="60" r="52" fill="none" stroke-width="10" stroke="{color}" '
+            f'stroke-dasharray="{circle:.1f}" stroke-dashoffset="{offset:.1f}" transform="rotate(-90 60 60)"/>'
+            f'<text x="60" y="66" text-anchor="middle" class="ring-num">{number}</text></svg>'
+            f'<div class="ring-label">Attention score (last 60 seconds)</div></div>')
 
-
-def students_html(results, drowsy_ids):
-    if not results:
+def students_html(shown, drowsy):
+    if len(shown) == 0:
         return '<div class="card muted">No student found yet</div>'
-    output = ""
-    for result in results:
-        is_drowsy = result["id"] in drowsy_ids
-        color = "#EF4444" if is_drowsy or result["state"] == "CLOSED" else "#22C55E"
-        label = "DROWSY" if is_drowsy else result["state"]
-        pct = round(result["score"] * 100)
-        output += (
-            f'<div class="student"><div class="avatar" style="background:{color}33;color:{color}">'
-            f'{result["id"]}</div><div style="flex:1"><div class="s-title">Student '
-            f'{result["id"]}<span class="tag" style="color:{color}">{label}</span></div>'
-            f'<div class="bar"><span style="width:{pct}%;background:{color}"></span></div></div>'
-            f'<div class="s-pct">{pct}%</div></div>'
-        )
-    return output
-
+    out = ""
+    for s in shown:
+        is_drowsy = s["id"] in drowsy
+        color = "#EF4444" if (is_drowsy or s["state"] == "closed") else "#22C55E"
+        tag = "DROWSY" if is_drowsy else s["state"].upper()
+        css = "student drowsy" if is_drowsy else "student"
+        pct = round(s["score"] * 100)
+        out += (f'<div class="{css}"><div class="avatar" style="background:{color}33;color:{color}">{s["id"]}</div>'
+                f'<div style="flex:1"><div class="s-title">Student {s["id"]}<span class="tag" style="color:{color}">{tag}</span></div>'
+                f'<div class="bar"><span style="width:{pct}%;background:{color}"></span></div></div>'
+                f'<div class="s-pct">{pct}%</div></div>')
+    return out
 
 def stats_html(fps, light, faces, alerts):
-    items = [("⚡", "FPS", fps), ("💡", "Light", light), ("🙂", "Faces", faces), ("🚨", "Alerts", alerts)]
-    output = '<div class="stats">'
+    items = [("⚡", "Frames per second", fps), ("💡", "Light", light), ("🙂", "Faces", faces), ("🚨", "Alerts", alerts)]
+    out = '<div class="stats">'
     for icon, label, value in items:
-        output += f'<div class="stat"><div class="v">{icon} {value}</div><div class="l">{label}</div></div>'
-    return output + "</div>"
+        out += f'<div class="stat"><div class="v">{icon} {value}</div><div class="l">{label}</div></div>'
+    return out + '</div>'
 
-
+# result card used by the photo tabs
 def result_html(name, chance):
-    is_open = chance >= 0.5
+    is_open = chance > 0.5
     color = "#22C55E" if is_open else "#EF4444"
     word = "OPEN" if is_open else "CLOSED"
     pct = round(chance * 100)
-    return (
-        f'<div class="card result"><div class="avatar" style="background:{color}33;color:{color}">👁</div>'
-        f'<div style="flex:1"><div class="s-title">{name}</div>'
-        f'<div class="verdict" style="color:{color}">{word}</div>'
-        f'<div class="bar"><span style="width:{pct}%;background:{color}"></span></div>'
-        f'<div class="muted">Probability of open eyes: {pct}%</div></div></div>'
-    )
+    return (f'<div class="card result"><div class="avatar" style="background:{color}33;color:{color}">👁</div>'
+            f'<div style="flex:1"><div class="s-title">{name}</div><div class="verdict" style="color:{color}">{word}</div>'
+            f'<div class="bar"><span style="width:{pct}%;background:{color}"></span></div>'
+            f'<div class="muted">Probability of open eyes: {pct}%</div></div></div>')
 
-
+# Used by the photo tabs: classify every face in a photo. Returns False if no face found.
 def classify_photo(frame):
-    if frame is None:
-        st.error("The image could not be decoded.")
+    gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)                 # convert to grayscale
+    faces = find_faces(gray)
+    if len(faces) == 0:
         return False
-    annotated, results, _ = classify_frame(frame)
-    if not results:
-        return False
+    shown = frame.copy()
+    cards = ""
+    for i, (x, y, w, h) in enumerate(faces):
+        chance = face_open_chance(gray, x, y, w, h)
+        if chance is None:
+            continue
+        draw_face(shown, x, y, w, h, (0, 200, 0) if chance > 0.5 else (0, 0, 255), "Student " + str(i + 1))
+        cards += result_html("Student " + str(i + 1), chance)
     col_image, col_result = st.columns([3, 2], gap="large")
     with col_image:
-        st.image(annotated, channels="BGR", caption="Detected faces and eye state")
+        st.image(shown, channels="BGR", caption="Detected faces and eyes")
     with col_result:
-        show(st, "".join(result_html(f"Person {r['id']}", r["score"]) for r in results))
+        show(st, cards)
     return True
 
 
-# ---------------- Shared WebRTC state ----------------
-def make_camera_state():
-    return {
-        "lock": threading.Lock(),
-        "latest_frame": None,
-        "history": deque(maxlen=180),
-        "events": [],
-        "start_time": None,
-        "last_frame_time": None,
-        "fps": 0.0,
-        "frame_count": 0,
-        "student_closed_since": {},
-        "student_alerted": set(),
-        "last_results": [],
-        "light": "Unknown",
-    }
-
-
-if "live_camera_state" not in st.session_state:
-    st.session_state.live_camera_state = make_camera_state()
-if "photo_camera_state" not in st.session_state:
-    st.session_state.photo_camera_state = {"lock": threading.Lock(), "latest_frame": None}
-
-live_state = st.session_state.live_camera_state
-photo_state = st.session_state.photo_camera_state
-
-
-def live_video_callback(video_frame):
-    frame = video_frame.to_ndarray(format="bgr24")
-    if mirror:
-        frame = cv2.flip(frame, 1)
-    if frame.shape[1] > 640:
-        frame = cv2.resize(frame, (640, int(frame.shape[0] * 640 / frame.shape[1])))
-
-    annotated, results, gray = classify_frame(frame)
-    now = time.time()
-
-    with live_state["lock"]:
-        if live_state["start_time"] is None:
-            live_state["start_time"] = now
-        if live_state["last_frame_time"] is not None:
-            delta = now - live_state["last_frame_time"]
-            if delta > 0:
-                instant_fps = 1.0 / delta
-                live_state["fps"] = instant_fps if live_state["fps"] == 0 else 0.9 * live_state["fps"] + 0.1 * instant_fps
-        live_state["last_frame_time"] = now
-        live_state["frame_count"] += 1
-
-        drowsy_ids = []
-        for result in results:
-            sid = result["id"]
-            if result["score"] < 0.4:
-                live_state["student_closed_since"].setdefault(sid, now)
-                if now - live_state["student_closed_since"][sid] >= warn_after:
-                    drowsy_ids.append(sid)
-                    if sid not in live_state["student_alerted"]:
-                        live_state["student_alerted"].add(sid)
-                        live_state["events"].append((round(now - live_state["start_time"], 1), sid))
-            else:
-                live_state["student_closed_since"].pop(sid, None)
-                live_state["student_alerted"].discard(sid)
-
-        if results:
-            live_state["history"].append(
-                (now, sum(r["score"] >= 0.5 for r in results) / len(results))
-            )
-        live_state["last_results"] = [
-            {**r, "state": "DROWSY" if r["id"] in drowsy_ids else r["state"]}
-            for r in results
-        ]
-        brightness = float(gray.mean())
-        live_state["light"] = "Too dark" if brightness < 70 else "Too bright" if brightness > 190 else "Good"
-        live_state["latest_frame"] = annotated.copy()
-
-        if drowsy_ids:
-            banner = "DROWSY: " + ", ".join(map(str, drowsy_ids))
-            cv2.putText(annotated, banner, (10, 28), cv2.FONT_HERSHEY_SIMPLEX, 0.75, (0, 0, 255), 2)
-
-    return av.VideoFrame.from_ndarray(annotated, format="bgr24")
-
-
-def photo_video_callback(video_frame):
-    frame = video_frame.to_ndarray(format="bgr24")
-    if mirror:
-        frame = cv2.flip(frame, 1)
-    with photo_state["lock"]:
-        photo_state["latest_frame"] = frame.copy()
-    return video_frame
-
-
-# ---------------- Tabs ----------------
 tab_live, tab_photo, tab_upload, tab_calibrate = st.tabs(
-    ["🎥 Live webcam", "📸 Webcam photo", "🖼️ Upload photo", "🎯 Calibrate"]
-)
+    ["🎥 Live webcam", "📸 Webcam photo", "🖼️ Upload photo", "🎯 Calibrate (my photos)"])
 
-# Live webcam: browser camera via WebRTC (not cv2.VideoCapture)
-with tab_live:
-    st.write("Start the browser camera and allow the permission request when prompted.")
-    ctx = webrtc_streamer(
-        key="attensight-live",
-        mode=WebRtcMode.SENDRECV,
-        video_frame_callback=live_video_callback,
-        media_stream_constraints={"video": True, "audio": False},
-        async_processing=True,
-    )
-    if ctx.state.playing:
-        st_autorefresh(interval=1000, key="attensight_live_refresh")
-        with live_state["lock"]:
-            history = list(live_state["history"])
-            results = list(live_state["last_results"])
-            events = list(live_state["events"])
-            fps = round(live_state["fps"])
-            light = live_state["light"]
-            start_time = live_state["start_time"]
-            drowsy_ids = [r["id"] for r in results if r["state"] == "DROWSY"]
-        if history:
-            recent = [value for timestamp, value in history if timestamp > time.time() - 60]
-            attention = round(100 * sum(recent) / len(recent)) if recent else None
-        else:
-            attention = None
+# NOTE: the live loop runs until you stop it, so its code is written LAST.
 
-        c1, c2 = st.columns([1, 2])
-        with c1:
-            show(st, ring_html(attention))
-        with c2:
-            if not results:
-                show(st, alert_html("none", "🔍 Looking for a face... sit closer and add light."))
-            elif drowsy_ids:
-                show(st, alert_html("warn", "🚨 Possible drowsiness detected for student(s): " + ", ".join(map(str, drowsy_ids))))
-            else:
-                show(st, alert_html("ok", "✅ No prolonged eye-closure alert at this time."))
-            show(st, students_html(results, drowsy_ids))
-            show(st, stats_html(fps, light, len(results), len(events)))
-
-        if start_time:
-            st.caption(f"Session duration: {int(time.time() - start_time)} seconds")
-        if events:
-            st.markdown("**Drowsiness events**")
-            st.dataframe(pd.DataFrame(events, columns=["Second", "Student"]), hide_index=True)
-        st.caption("Dashboard statistics refresh once per second while the camera is running.")
-    else:
-        show(st, CAM_OFF)
-        show(st, ring_html(None))
-        show(st, alert_html("none", "📴 Camera is off. Press START to begin."))
-
-# Webcam photo: browser camera stream; capture the most recent browser frame
+# ---------- Tab 2: take one photo with the webcam ----------
 with tab_photo:
-    st.write("Start the camera below, then press Capture photo.")
-    photo_ctx = webrtc_streamer(
-        key="attensight-photo",
-        mode=WebRtcMode.SENDRECV,
-        video_frame_callback=photo_video_callback,
-        media_stream_constraints={"video": True, "audio": False},
-        async_processing=True,
-    )
-    if st.button("📸 Capture photo", key="capture_browser_photo"):
-        with photo_state["lock"]:
-            captured = None if photo_state["latest_frame"] is None else photo_state["latest_frame"].copy()
-        if captured is None:
-            st.warning("Start the camera and wait for a video frame before capturing.")
-        elif not classify_photo(captured):
-            st.warning("No face with usable eye crops was found. Improve lighting and face the camera.")
-
-# Upload photo or eye image
-with tab_upload:
-    uploaded = st.file_uploader("Upload a face photo or a single eye image", type=["png", "jpg", "jpeg"])
-    if uploaded is not None:
-        data = np.frombuffer(uploaded.getvalue(), np.uint8)
-        frame = cv2.imdecode(data, cv2.IMREAD_COLOR)
-        if frame is None:
-            st.error("This image could not be opened.")
-        elif not classify_photo(frame):
-            gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
-            st.image(gray, caption="Image treated as an eye image", width=240)
-            show(st, result_html("Eye image", eye_open_chance(gray)))
-
-# Calibration: upload labelled eye crops; works on Streamlit Cloud's persistent session filesystem only.
-with tab_calibrate:
-    st.markdown(
-        "Upload cropped eye images into the matching categories. Use clear, well-lit images "
-        "with both open-eye and closed-eye examples. Calibration files on Streamlit Cloud "
-        "may not persist across app rebuilds or restarts."
-    )
-    open_files = st.file_uploader(
-        "Open-eye images", type=["png", "jpg", "jpeg"], accept_multiple_files=True, key="cal_open"
-    )
-    closed_files = st.file_uploader(
-        "Closed-eye images", type=["png", "jpg", "jpeg"], accept_multiple_files=True, key="cal_closed"
-    )
-    st.caption(f"Open examples: {len(open_files)} | Closed examples: {len(closed_files)}")
-
-    if st.button("Train calibration from uploaded eye images", key="train_calibration"):
-        if not open_files or not closed_files:
-            st.warning("Upload at least one open-eye image and one closed-eye image.")
+    st.write("Click the button. The app takes one photo with your webcam and checks every face.")
+    if st.button("📸 Take photo"):
+        with st.spinner("Opening the camera..."):
+            camera = open_camera()
+        if camera is None:
+            st.error(CAMERA_HELP)
         else:
-            X, y = [], []
-            for files, label in ((closed_files, 0), (open_files, 1)):
-                for uploaded_file in files:
-                    raw = np.frombuffer(uploaded_file.getvalue(), np.uint8)
-                    image = cv2.imdecode(raw, cv2.IMREAD_GRAYSCALE)
-                    if image is None:
-                        continue
-                    X.append(features(image))
-                    y.append(label)
+            ok, frame = camera.read()
+            camera.release()
+            if ok:
+                if mirror:
+                    frame = cv2.flip(frame, 1)
+                if not classify_photo(frame):
+                    st.warning("No face found. Use more light and sit a bit closer.")
 
-            if len(set(y)) < 2:
-                st.error("Could not read valid examples from both categories.")
+# ---------- Tab 3: upload a face photo or a single eye image ----------
+with tab_upload:
+    file = st.file_uploader("Upload a face photo or an eye image", type=["png", "jpg", "jpeg"])
+    if file is not None:
+        frame = cv2.imdecode(np.frombuffer(file.getvalue(), np.uint8), cv2.IMREAD_COLOR)
+        if not classify_photo(frame):
+            # no face found: treat the picture as one eye image (like the dataset)
+            gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+            col_image, col_result = st.columns([1, 1], gap="large")
+            with col_image:
+                st.image(gray, caption="Eye image (grayscale)", width=240)
+            with col_result:
+                show(st, result_html("Eye image", eye_open_chance(gray)))
+
+# ---------- Tab 4: calibrate the model on my own camera ----------
+with tab_calibrate:
+    n_open = len(os.listdir("my_photos/open")) if os.path.isdir("my_photos/open") else 0
+    n_closed = len(os.listdir("my_photos/closed")) if os.path.isdir("my_photos/closed") else 0
+    c1, c2, c3 = st.columns(3)
+    c1.metric("Open eye photos", n_open)
+    c2.metric("Closed eye photos", n_closed)
+    c3.metric("Calibration", "ON" if calibrated else "OFF")
+
+    show(st, '<div class="card"><b>Why?</b> Webcams look different from the dataset. '
+             'Save photos of your eyes (open and closed), then train the last layer of the model on them.</div>')
+
+    st.markdown("#### 1️⃣ Collect photos")
+    label = st.radio("My eyes are:", ["open", "closed"], horizontal=True)
+    count = st.slider("How many photos", 10, 100, 40)
+
+    if st.button("Start collecting"):
+        countdown = st.empty()
+        for n in [3, 2, 1]:
+            show(countdown, '<div class="countdown">' + str(n) + '</div>'
+                            '<div class="muted" style="text-align:center">Look at the camera and keep your eyes ' + label + '</div>')
+            time.sleep(1)
+        countdown.empty()
+
+        os.makedirs("my_photos/" + label, exist_ok=True)
+        camera = open_camera()
+        if camera is None:
+            st.error(CAMERA_HELP)
+        else:
+            video_box = st.empty()
+            progress = st.progress(0, text="Collecting photos...")
+            saved_count = 0
+
+            for i in range(count):
+                ok, frame = camera.read()
+                if not ok:
+                    break
+                if mirror:
+                    frame = cv2.flip(frame, 1)
+                gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+                faces = find_faces(gray)
+                if len(faces) > 0:
+                    x, y, w, h = max(faces, key=lambda f: f[2] * f[3])      # biggest face
+                    for eye in cut_eyes(gray, x, y, w, h):
+                        eye = cv2.resize(eye, (size, size))
+                        cv2.imwrite("my_photos/" + label + "/" + str(int(time.time() * 1000)) + "_" + str(saved_count) + ".png", eye)
+                        saved_count += 1
+                    draw_face(frame, x, y, w, h, (0, 200, 0), label)
+                video_box.image(frame, channels="BGR")
+                progress.progress((i + 1) / count, text="Collecting photos... " + str(i + 1) + " / " + str(count))
+                time.sleep(0.2)
+
+            camera.release()
+            progress.empty()
+            if saved_count > 0:
+                st.success("Saved " + str(saved_count) + " eye photos. Reload the page to update the counters.")
             else:
-                X = np.asarray(X, dtype=np.float32)
-                y = np.asarray(y, dtype=np.float32).reshape(-1, 1)
-                w, b = weights[6].copy(), weights[7].copy()
-                for _ in range(300):
-                    logits = np.clip(X @ w + b, -50, 50)
-                    p = 1.0 / (1.0 + np.exp(-logits))
-                    w -= 0.1 * (X.T @ (p - y)) / len(y)
-                    b -= 0.1 * float((p - y).mean())
-                predictions = (1.0 / (1.0 + np.exp(-np.clip(X @ w + b, -50, 50)))) > 0.5
-                accuracy = float((predictions == y).mean())
-                np.savez(CALIBRATION_FILE, w=w, b=b)
-                st.success(f"Calibration saved. Training-set accuracy: {accuracy * 100:.1f}%. Reload the app to use it.")
-                st.warning("Training accuracy is measured on the same images used for training; it is not an independent test score.")
+                st.warning("No face found, so nothing was saved. Use more light and sit a bit closer.")
 
-    if calibrated and st.button("Reset calibration", key="reset_calibration"):
-        if os.path.exists(CALIBRATION_FILE):
-            os.remove(CALIBRATION_FILE)
-        st.success("Calibration file removed. Restart the app to use the original notebook model.")
+    st.markdown("#### 2️⃣ Train on my photos")
+    if st.button("Train on my photos"):
+        X, y = [], []
+        for name, value in [("closed", 0), ("open", 1)]:
+            folder = "my_photos/" + name
+            if os.path.isdir(folder):
+                for file in os.listdir(folder):
+                    X.append(features(cv2.imread(os.path.join(folder, file), 0)))
+                    y.append(value)
 
-st.caption(
-    "This is an experimental visual aid, not a medical or educational assessment. "
-    "Eye-state estimates can be wrong; do not use them as the sole basis for decisions."
-)
+        if len(set(y)) < 2:
+            st.warning("Collect both open and closed photos first.")
+        else:
+            X = np.array(X)
+            y = np.array(y).reshape(-1, 1)
+            w, b = weights[6].copy(), weights[7].copy()          # start from the notebook model
+            for step in range(300):                              # gradient descent
+                p = 1 / (1 + np.exp(-(X @ w + b)))
+                w -= 0.1 * X.T @ (p - y) / len(y)
+                b -= 0.1 * float((p - y).mean())
+            accuracy = (((1 / (1 + np.exp(-(X @ w + b)))) > 0.5) == y).mean()
+            np.savez("my_head.npz", w=w, b=b)
+            st.success("Done! Accuracy on my photos: " + str(round(accuracy * 100)) + "%. Reload the page to use it.")
+
+    if calibrated:
+        if st.button("Reset calibration"):
+            os.remove("my_head.npz")
+            st.success("Calibration removed. Reload the page.")
+
+# ---------- Tab 1: live webcam ----------
+with tab_live:
+    run = st.toggle("▶ Start webcam")
+
+    col_video, col_stats = st.columns([3, 2], gap="large")
+    with col_video:
+        badge_box = st.empty()       # LIVE badge
+        video_box = st.empty()       # live video
+    with col_stats:
+        ring_box = st.empty()        # attention ring
+        alert_box = st.empty()       # warning banner
+        students_box = st.empty()    # one card per student
+        info_box = st.empty()        # fps, light, faces, alerts
+
+    if not run:                      # camera is off: show a calm placeholder
+        show(badge_box, BADGE_OFF)
+        show(video_box, CAM_OFF)
+        show(ring_box, ring_html(None))
+        show(alert_box, alert_html("none", "📴 Camera is off. Switch on <b>Start webcam</b> to begin."))
+
+    camera = open_camera() if run else None
+    if run and camera is None:
+        st.error(CAMERA_HELP)
+    elif run:
+        show(badge_box, BADGE_LIVE)
+        start = time.time()
+        log = []                              # saves (seconds, fraction of students with open eyes)
+        events = []                           # saves (seconds, student number) for every drowsy alert
+        summary = {"students": 0}
+        st.session_state["log"] = log         # keep them so we can show the summary later
+        st.session_state["events"] = events
+        st.session_state["summary"] = summary
+        students = []                         # one entry for every person we follow
+        student_count = 0
+        last_ui, last_time, fps = -1.0, 0.0, 0.0
+
+        try:
+            while True:
+                ok, frame = camera.read()
+                if not ok:
+                    st.error("The webcam stopped sending pictures.")
+                    break
+                if mirror:
+                    frame = cv2.flip(frame, 1)
+                if frame.shape[1] > 640:                              # smaller picture = faster
+                    frame = cv2.resize(frame, (640, int(frame.shape[0] * 640 / frame.shape[1])))
+                now = time.time() - start
+                if now > last_time:
+                    fps = 1 / (now - last_time) if fps == 0 else 0.9 * fps + 0.1 / (now - last_time)
+                last_time = now
+                gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)        # convert to grayscale
+
+                # 1. match every face to the student we already follow (nearest one)
+                for s in students:
+                    s["found"] = False
+                for (x, y, w, h) in find_faces(gray):
+                    near = [s for s in students if not s["found"] and np.hypot(s["cx"] - (x + w / 2), s["cy"] - (y + h / 2)) < s["w"]]
+                    if len(near) > 0:
+                        s = min(near, key=lambda s: np.hypot(s["cx"] - (x + w / 2), s["cy"] - (y + h / 2)))
+                    else:
+                        s = {"id": None, "score": None, "state": "open", "closed_since": None, "seen": 0, "missed": 0, "alerted": False}
+                        students.append(s)
+                    s.update(cx=x + w / 2, cy=y + h / 2, w=w, box=(x, y, w, h), found=True, missed=0)
+                    s["seen"] += 1
+
+                    # 2. chance of open eyes, smoothed so it does not flicker
+                    chance = face_open_chance(gray, x, y, w, h)
+                    if chance is not None:
+                        s["score"] = chance if s["score"] is None else 0.6 * s["score"] + 0.4 * chance
+                        if s["score"] > 0.6:                          # clearly open
+                            s["state"], s["closed_since"], s["alerted"] = "open", None, False
+                        elif s["score"] < 0.4 and s["state"] == "open":   # clearly closed
+                            s["state"], s["closed_since"] = "closed", now
+
+                    # a face must be seen at least 5 times to count (ignores false faces)
+                    if s["seen"] == 5:
+                        student_count += 1
+                        s["id"] = student_count
+                        summary["students"] = student_count
+
+                for s in students:
+                    if not s["found"]:
+                        s["missed"] += 1
+                students = [s for s in students if s["missed"] < 15]     # forget students who left
+
+                # 3. draw, warn and save to the log
+                shown = [s for s in students if s["id"] is not None and s["found"] and s["score"] is not None]
+                drowsy = []
+                for s in shown:
+                    color = (0, 200, 0) if s["state"] == "open" else (0, 0, 255)
+                    text = "Student " + str(s["id"]) + ": " + s["state"]
+                    if s["state"] == "closed" and now - s["closed_since"] >= warn_after:
+                        drowsy.append(s["id"])
+                        text = "Student " + str(s["id"]) + ": DROWSY"
+                        if not s["alerted"]:                          # count each alert once
+                            s["alerted"] = True
+                            events.append((round(now, 1), s["id"]))
+                    draw_face(frame, *s["box"], color, text, show_eyes)
+
+                if len(shown) > 0:
+                    log.append((now, sum(s["state"] == "open" for s in shown) / len(shown)))
+
+                video_box.image(frame, channels="BGR")
+
+                # update the side panel 2 times per second (smooth and light)
+                if now - last_ui >= 0.4:
+                    last_ui = now
+                    recent = [v for (t, v) in log if t > now - 60]
+                    percent = round(100 * sum(recent) / len(recent)) if len(recent) > 0 else None
+                    show(ring_box, ring_html(percent))
+
+                    if len(shown) == 0:
+                        show(alert_box, alert_html("none", "🔍 Looking for a face... sit closer and add light"))
+                    elif len(drowsy) > 0:
+                        show(alert_box, alert_html("warn", "🚨 WARNING: Student " + ", ".join(str(d) for d in drowsy) + " looks drowsy!"))
+                    else:
+                        show(alert_box, alert_html("ok", "✅ Everyone looks attentive"))
+
+                    brightness = gray.mean()
+                    light = "Too dark" if brightness < 70 else "Too bright" if brightness > 190 else "Good"
+                    show(students_box, students_html(shown, drowsy))
+                    show(info_box, stats_html(round(fps), light, len(shown), len(events)))
+        finally:
+            camera.release()      # always switch the webcam off
+
+    # after the webcam is stopped: show the summary of the session
+    if not run and len(st.session_state.get("log", [])) > 0:
+        df = pd.DataFrame(st.session_state["log"], columns=["seconds", "eyes_open"])
+        events = st.session_state.get("events", [])
+        show(st, "<h3>📊 Session summary</h3>")
+        m1, m2, m3, m4 = st.columns(4)
+        m1.metric("Duration", str(int(df["seconds"].max())) + " s")
+        m2.metric("Average attention", str(round(df["eyes_open"].mean() * 100)) + "%")
+        m3.metric("Drowsy alerts", len(events))
+        m4.metric("Students seen", st.session_state.get("summary", {}).get("students", 0))
+
+        df["time (every 5 sec)"] = (df["seconds"] // 5 * 5).astype(int)
+        graph = df.groupby("time (every 5 sec)")["eyes_open"].mean() * 100
+        try:
+            st.area_chart(graph, color="#7C5CFF")
+        except TypeError:                                  # older Streamlit has no color option
+            st.area_chart(graph)
+
+        if len(events) > 0:
+            st.markdown("**Drowsy alerts**")
+            st.dataframe(pd.DataFrame(events, columns=["second", "student"]), hide_index=True)
+        st.download_button("⬇️ Download log as CSV", df.to_csv(index=False), "attention_log.csv")
