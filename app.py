@@ -23,7 +23,7 @@ if os.path.exists("style.css"):
 
 show(st, """
 <div class="hero">
-  <h1>👁️ <span class="grad">Student Attentiveness Monitor</span></h1>
+  <h1>👁️ <span class="grad">AttenSight AI</span></h1>
   <p>A CNN watches the eyes and warns when a student looks drowsy.</p>
   <div class="pipeline">
     <span class="chip">📷 Webcam</span><span class="arrow">→</span>
