@@ -6,3 +6,5 @@ scikit-learn
 numpy
 pandas
 streamlit
+streamlit-webrtc
+av
