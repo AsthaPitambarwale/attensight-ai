@@ -57,14 +57,18 @@ if calibrated:
     head_w, head_b = mine["w"], mine["b"]
 
 # face finder: uses the file next to app.py (or the one inside OpenCV)
-cascade_file = "haarcascade_frontalface_alt2.xml"
-if not os.path.exists(cascade_file):
-    cascade_file = cv2.data.haarcascades + cascade_file
+
+if not hasattr(cv2, "CascadeClassifier"):
+    st.error("Incorrect OpenCV installation. Reinstall opencv-python-headless.")
+    st.stop()
+cascade_file = os.path.join(
+    cv2.data.haarcascades,
+    "haarcascade_frontalface_default.xml"
+)
 face_detector = cv2.CascadeClassifier(cascade_file)
 if face_detector.empty():
-    st.error("Could not load the face finder file: " + cascade_file)
+    st.error("Could not load Haar Cascade: " + cascade_file)
     st.stop()
-
 
 # ---------- Sidebar: settings ----------
 with st.sidebar:
