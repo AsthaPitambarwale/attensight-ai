@@ -116,7 +116,7 @@ and `eye_weights.npz` (about 1.6 MB), so the app can run without training.
 | MemoryError in the notebook | Lower `400` to `200` in step 2 |
 | Slow with many faces | Fewer students in the frame |
 
-## Limits (say them honestly)
+## Limits
 - The model learned from infrared close-up photos, so normal webcams can be less accurate. Calibration helps.
 - The face finder is a simple classic one (Haar). It can miss side faces, masks and very dark rooms.
 - Closed eyes do not always mean inattentive (looking down at notes). That is why we need a few seconds.
