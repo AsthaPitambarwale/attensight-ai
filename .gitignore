@@ -1,0 +1,16 @@
+# Big dataset: do NOT upload it (download it separately, see README)
+mrlEyes_2018_01/
+data/
+*.zip
+
+# Personal photos taken in the Calibrate tab (privacy)
+my_photos/
+my_head.npz
+attention_log.csv
+
+# Python / notebook clutter
+__pycache__/
+.ipynb_checkpoints/
+*.pyc
+.venv/
+venv/
