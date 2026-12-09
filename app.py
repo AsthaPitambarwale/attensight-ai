@@ -8,7 +8,34 @@ from numpy.lib.stride_tricks import sliding_window_view
 
 size = 64   # eye image size (same as the notebook)
 
-st.title("Student Attentiveness Monitor")
+st.set_page_config(page_title="Student Attentiveness Monitor", page_icon="👁️", layout="wide")
+
+
+# ---------- Small helpers to show HTML (the design is in style.css) ----------
+def html(text):                       # squeeze spaces so Markdown does not break the HTML
+    return " ".join(text.split())
+
+def show(box, text):                  # box = st or an st.empty() placeholder
+    box.markdown(html(text), unsafe_allow_html=True)
+
+if os.path.exists("style.css"):
+    show(st, "<style>" + open("style.css").read() + "</style>")
+
+show(st, """
+<div class="hero">
+  <h1>👁️ <span class="grad">Student Attentiveness Monitor</span></h1>
+  <p>A CNN watches the eyes and warns when a student looks drowsy.</p>
+  <div class="pipeline">
+    <span class="chip">📷 Webcam</span><span class="arrow">→</span>
+    <span class="chip">⚫ Grayscale</span><span class="arrow">→</span>
+    <span class="chip">🙂 Face</span><span class="arrow">→</span>
+    <span class="chip">👁️ Eyes</span><span class="arrow">→</span>
+    <span class="chip">🧠 CNN</span><span class="arrow">→</span>
+    <span class="chip">🔔 Alert</span>
+  </div>
+</div>
+""")
+
 
 # ---------- Load the model numbers saved by the notebook ----------
 # The app uses only NumPy, so it does NOT need TensorFlow.
@@ -24,7 +51,8 @@ weights = [saved["arr_" + str(i)] for i in range(8)]    # 4 layers x (weights, b
 
 # last layer: use the one calibrated on my photos if it exists
 head_w, head_b = weights[6], weights[7]
-if os.path.exists("my_head.npz"):
+calibrated = os.path.exists("my_head.npz")
+if calibrated:
     mine = np.load("my_head.npz")
     head_w, head_b = mine["w"], mine["b"]
 
@@ -38,13 +66,31 @@ if face_detector.empty():
     st.stop()
 
 
+# ---------- Sidebar: settings ----------
+with st.sidebar:
+    st.markdown("### ⚙️ Settings")
+    warn_after = st.slider("Drowsy warning after (seconds)", 1, 10, 2)
+    camera_choice = st.selectbox("Camera", ["Auto", "0", "1", "2"])
+    mirror = st.toggle("Mirror view (like a selfie)", value=True)
+    show_eyes = st.toggle("Show eye boxes", value=True)
+
+    st.markdown("### 🧠 Model")
+    st.success("CNN loaded")
+    st.info("Calibration: ON" if calibrated else "Calibration: OFF (notebook model)")
+
+    st.markdown("### 💡 Tips")
+    st.caption("Light in front of you, not behind. Face the camera, about an arm's length away. "
+               "Only one app can use the camera at a time.")
+
+
 # ---------- Webcam ----------
 CAMERA_HELP = ("Could not open the webcam. Close other apps or browser tabs that use the camera "
                "(Zoom, Teams, camera sites), check Windows Settings > Privacy > Camera, then try again.")
 
-# opens the first webcam that works (tries camera 0, 1, 2) and returns it, or None
+# opens the first webcam that works and returns it, or None
 def open_camera():
-    for index in [0, 1, 2]:
+    indexes = [0, 1, 2] if camera_choice == "Auto" else [int(camera_choice)]
+    for index in indexes:
         for backend in [cv2.CAP_DSHOW, cv2.CAP_ANY]:      # DSHOW is the most reliable on Windows
             camera = cv2.VideoCapture(index, backend)
             if camera.isOpened():
@@ -80,7 +126,7 @@ def features(eye):
 # chance (0 to 1) that one eye image is open
 def eye_open_chance(eye):
     z = features(eye) @ head_w + head_b
-    return float(1 / (1 + np.exp(-z[0])))
+    return float(1 / (1 + np.exp(-np.clip(z[0], -50, 50))))
 
 
 # ---------- Face and eye finding ----------
@@ -115,12 +161,70 @@ def face_open_chance(gray, x, y, w, h):
         return None
     return (eye_open_chance(crops[0]) + eye_open_chance(crops[1])) / 2
 
-# draws the face box and eye boxes
-def draw_face(frame, x, y, w, h, color, text):
+# draws the face box (and the eye boxes) on the picture
+def draw_face(frame, x, y, w, h, color, text, eyes=True):
     cv2.rectangle(frame, (x, y), (x + w, y + h), color, 2)
-    for (ex, ey, s) in eye_boxes(x, y, w, h):
-        cv2.rectangle(frame, (ex, ey), (ex + s, ey + s), color, 1)
+    if eyes:
+        for (ex, ey, s) in eye_boxes(x, y, w, h):
+            cv2.rectangle(frame, (ex, ey), (ex + s, ey + s), color, 1)
     cv2.putText(frame, text, (x, max(y - 8, 15)), cv2.FONT_HERSHEY_SIMPLEX, 0.6, color, 2)
+
+
+# ---------- HTML pieces for the dashboard ----------
+CAM_OFF = ('<div class="cam-off"><div class="scan"></div><div class="icon">📷</div>'
+           '<h3>Camera is off</h3><div class="muted">Switch on “Start webcam” to begin</div></div>')
+BADGE_LIVE = '<span class="badge live"><span class="dot"></span>LIVE</span>'
+BADGE_OFF = '<span class="badge off">● CAMERA OFF</span>'
+
+def alert_html(kind, text):               # kind: ok, warn or none
+    return '<div class="alert ' + kind + '">' + text + '</div>'
+
+# animated circle with the attention score (percent = None shows "--")
+def ring_html(percent):
+    color = "#22C55E" if (percent or 0) >= 70 else "#F59E0B" if (percent or 0) >= 40 else "#EF4444"
+    circle = 2 * 3.1416 * 52
+    offset = circle * (1 - (percent or 0) / 100)
+    number = "--" if percent is None else str(percent) + "%"
+    return (f'<div class="ring"><svg width="170" height="170" viewBox="0 0 120 120">'
+            f'<circle class="track" cx="60" cy="60" r="52" fill="none" stroke-width="10"/>'
+            f'<circle class="bar" cx="60" cy="60" r="52" fill="none" stroke-width="10" stroke="{color}" '
+            f'stroke-dasharray="{circle:.1f}" stroke-dashoffset="{offset:.1f}" transform="rotate(-90 60 60)"/>'
+            f'<text x="60" y="66" text-anchor="middle" class="ring-num">{number}</text></svg>'
+            f'<div class="ring-label">Attention score (last 60 seconds)</div></div>')
+
+def students_html(shown, drowsy):
+    if len(shown) == 0:
+        return '<div class="card muted">No student found yet</div>'
+    out = ""
+    for s in shown:
+        is_drowsy = s["id"] in drowsy
+        color = "#EF4444" if (is_drowsy or s["state"] == "closed") else "#22C55E"
+        tag = "DROWSY" if is_drowsy else s["state"].upper()
+        css = "student drowsy" if is_drowsy else "student"
+        pct = round(s["score"] * 100)
+        out += (f'<div class="{css}"><div class="avatar" style="background:{color}33;color:{color}">{s["id"]}</div>'
+                f'<div style="flex:1"><div class="s-title">Student {s["id"]}<span class="tag" style="color:{color}">{tag}</span></div>'
+                f'<div class="bar"><span style="width:{pct}%;background:{color}"></span></div></div>'
+                f'<div class="s-pct">{pct}%</div></div>')
+    return out
+
+def stats_html(fps, light, faces, alerts):
+    items = [("⚡", "Frames per second", fps), ("💡", "Light", light), ("🙂", "Faces", faces), ("🚨", "Alerts", alerts)]
+    out = '<div class="stats">'
+    for icon, label, value in items:
+        out += f'<div class="stat"><div class="v">{icon} {value}</div><div class="l">{label}</div></div>'
+    return out + '</div>'
+
+# result card used by the photo tabs
+def result_html(name, chance):
+    is_open = chance > 0.5
+    color = "#22C55E" if is_open else "#EF4444"
+    word = "OPEN" if is_open else "CLOSED"
+    pct = round(chance * 100)
+    return (f'<div class="card result"><div class="avatar" style="background:{color}33;color:{color}">👁</div>'
+            f'<div style="flex:1"><div class="s-title">{name}</div><div class="verdict" style="color:{color}">{word}</div>'
+            f'<div class="bar"><span style="width:{pct}%;background:{color}"></span></div>'
+            f'<div class="muted">Probability of open eyes: {pct}%</div></div></div>')
 
 # Used by the photo tabs: classify every face in a photo. Returns False if no face found.
 def classify_photo(frame):
@@ -129,35 +233,42 @@ def classify_photo(frame):
     if len(faces) == 0:
         return False
     shown = frame.copy()
+    cards = ""
     for i, (x, y, w, h) in enumerate(faces):
         chance = face_open_chance(gray, x, y, w, h)
         if chance is None:
             continue
-        is_open = chance > 0.5
-        draw_face(shown, x, y, w, h, (0, 200, 0) if is_open else (0, 0, 255), "Student " + str(i + 1))
-        st.write("**Student " + str(i + 1) + ":** " + ("OPEN" if is_open else "CLOSED") +
-                 " (probability of open eyes: " + str(round(chance, 2)) + ")")
-    st.image(shown, channels="BGR", caption="Detected faces and eyes")
+        draw_face(shown, x, y, w, h, (0, 200, 0) if chance > 0.5 else (0, 0, 255), "Student " + str(i + 1))
+        cards += result_html("Student " + str(i + 1), chance)
+    col_image, col_result = st.columns([3, 2], gap="large")
+    with col_image:
+        st.image(shown, channels="BGR", caption="Detected faces and eyes")
+    with col_result:
+        show(st, cards)
     return True
 
 
 tab_live, tab_photo, tab_upload, tab_calibrate = st.tabs(
-    ["Live webcam", "Webcam photo", "Upload photo", "Calibrate (my photos)"])
+    ["🎥 Live webcam", "📸 Webcam photo", "🖼️ Upload photo", "🎯 Calibrate (my photos)"])
 
 # NOTE: the live loop runs until you stop it, so its code is written LAST.
 
 # ---------- Tab 2: take one photo with the webcam ----------
 with tab_photo:
     st.write("Click the button. The app takes one photo with your webcam and checks every face.")
-    if st.button("Take photo"):
-        camera = open_camera()
+    if st.button("📸 Take photo"):
+        with st.spinner("Opening the camera..."):
+            camera = open_camera()
         if camera is None:
             st.error(CAMERA_HELP)
         else:
             ok, frame = camera.read()
             camera.release()
-            if ok and not classify_photo(frame):
-                st.warning("No face found. Use more light and sit a bit closer.")
+            if ok:
+                if mirror:
+                    frame = cv2.flip(frame, 1)
+                if not classify_photo(frame):
+                    st.warning("No face found. Use more light and sit a bit closer.")
 
 # ---------- Tab 3: upload a face photo or a single eye image ----------
 with tab_upload:
@@ -167,42 +278,51 @@ with tab_upload:
         if not classify_photo(frame):
             # no face found: treat the picture as one eye image (like the dataset)
             gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
-            chance = eye_open_chance(gray)
-            st.image(gray, caption="Eye image (grayscale)", width=200)
-            st.write("Probability of open eye:", round(chance, 2))
-            if chance > 0.5:
-                st.success("Prediction: OPEN")
-            else:
-                st.error("Prediction: CLOSED")
+            col_image, col_result = st.columns([1, 1], gap="large")
+            with col_image:
+                st.image(gray, caption="Eye image (grayscale)", width=240)
+            with col_result:
+                show(st, result_html("Eye image", eye_open_chance(gray)))
 
 # ---------- Tab 4: calibrate the model on my own camera ----------
 with tab_calibrate:
-    st.write("Webcams look different from the dataset. Save photos of your eyes, then train the "
-             "last layer of the model on them. Do it for **open** and for **closed** eyes.")
+    n_open = len(os.listdir("my_photos/open")) if os.path.isdir("my_photos/open") else 0
+    n_closed = len(os.listdir("my_photos/closed")) if os.path.isdir("my_photos/closed") else 0
+    c1, c2, c3 = st.columns(3)
+    c1.metric("Open eye photos", n_open)
+    c2.metric("Closed eye photos", n_closed)
+    c3.metric("Calibration", "ON" if calibrated else "OFF")
 
-    for name in ["open", "closed"]:
-        folder = "my_photos/" + name
-        st.write("Saved", name, "eye photos:", len(os.listdir(folder)) if os.path.isdir(folder) else 0)
+    show(st, '<div class="card"><b>Why?</b> Webcams look different from the dataset. '
+             'Save photos of your eyes (open and closed), then train the last layer of the model on them.</div>')
 
-    st.subheader("1. Collect photos")
+    st.markdown("#### 1️⃣ Collect photos")
     label = st.radio("My eyes are:", ["open", "closed"], horizontal=True)
     count = st.slider("How many photos", 10, 100, 40)
 
     if st.button("Start collecting"):
-        st.info("Starting in 3 seconds. Look at the camera and keep your eyes " + label + ".")
-        time.sleep(3)
+        countdown = st.empty()
+        for n in [3, 2, 1]:
+            show(countdown, '<div class="countdown">' + str(n) + '</div>'
+                            '<div class="muted" style="text-align:center">Look at the camera and keep your eyes ' + label + '</div>')
+            time.sleep(1)
+        countdown.empty()
+
         os.makedirs("my_photos/" + label, exist_ok=True)
         camera = open_camera()
         if camera is None:
             st.error(CAMERA_HELP)
         else:
             video_box = st.empty()
+            progress = st.progress(0, text="Collecting photos...")
             saved_count = 0
 
             for i in range(count):
                 ok, frame = camera.read()
                 if not ok:
                     break
+                if mirror:
+                    frame = cv2.flip(frame, 1)
                 gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
                 faces = find_faces(gray)
                 if len(faces) > 0:
@@ -213,15 +333,17 @@ with tab_calibrate:
                         saved_count += 1
                     draw_face(frame, x, y, w, h, (0, 200, 0), label)
                 video_box.image(frame, channels="BGR")
+                progress.progress((i + 1) / count, text="Collecting photos... " + str(i + 1) + " / " + str(count))
                 time.sleep(0.2)
 
             camera.release()
+            progress.empty()
             if saved_count > 0:
-                st.success("Saved " + str(saved_count) + " eye photos.")
+                st.success("Saved " + str(saved_count) + " eye photos. Reload the page to update the counters.")
             else:
                 st.warning("No face found, so nothing was saved. Use more light and sit a bit closer.")
 
-    st.subheader("2. Train on my photos")
+    st.markdown("#### 2️⃣ Train on my photos")
     if st.button("Train on my photos"):
         X, y = [], []
         for name, value in [("closed", 0), ("open", 1)]:
@@ -243,33 +365,48 @@ with tab_calibrate:
                 b -= 0.1 * float((p - y).mean())
             accuracy = (((1 / (1 + np.exp(-(X @ w + b)))) > 0.5) == y).mean()
             np.savez("my_head.npz", w=w, b=b)
-            st.success("Done! Accuracy on my photos: " + str(round(accuracy * 100)) + "%. Refresh the page to use it.")
+            st.success("Done! Accuracy on my photos: " + str(round(accuracy * 100)) + "%. Reload the page to use it.")
 
-    if os.path.exists("my_head.npz"):
-        st.write("Calibration is ON.")
+    if calibrated:
         if st.button("Reset calibration"):
             os.remove("my_head.npz")
-            st.success("Calibration removed. Refresh the page.")
+            st.success("Calibration removed. Reload the page.")
 
 # ---------- Tab 1: live webcam ----------
 with tab_live:
-    st.write("Tick the box to start the webcam. Untick it to stop and see the graph.")
-    run = st.checkbox("Start webcam")
-    warn_after = st.slider("Drowsy warning when eyes stay closed for (seconds)", 1, 10, 2)
+    run = st.toggle("▶ Start webcam")
 
-    score_box = st.empty()     # attention score
-    warning_box = st.empty()   # warning message
-    video_box = st.empty()     # live video
+    col_video, col_stats = st.columns([3, 2], gap="large")
+    with col_video:
+        badge_box = st.empty()       # LIVE badge
+        video_box = st.empty()       # live video
+    with col_stats:
+        ring_box = st.empty()        # attention ring
+        alert_box = st.empty()       # warning banner
+        students_box = st.empty()    # one card per student
+        info_box = st.empty()        # fps, light, faces, alerts
+
+    if not run:                      # camera is off: show a calm placeholder
+        show(badge_box, BADGE_OFF)
+        show(video_box, CAM_OFF)
+        show(ring_box, ring_html(None))
+        show(alert_box, alert_html("none", "📴 Camera is off. Switch on <b>Start webcam</b> to begin."))
 
     camera = open_camera() if run else None
     if run and camera is None:
         st.error(CAMERA_HELP)
     elif run:
+        show(badge_box, BADGE_LIVE)
         start = time.time()
         log = []                              # saves (seconds, fraction of students with open eyes)
-        st.session_state["log"] = log         # keep it so we can draw the graph later
+        events = []                           # saves (seconds, student number) for every drowsy alert
+        summary = {"students": 0}
+        st.session_state["log"] = log         # keep them so we can show the summary later
+        st.session_state["events"] = events
+        st.session_state["summary"] = summary
         students = []                         # one entry for every person we follow
         student_count = 0
+        last_ui, last_time, fps = -1.0, 0.0, 0.0
 
         try:
             while True:
@@ -277,9 +414,14 @@ with tab_live:
                 if not ok:
                     st.error("The webcam stopped sending pictures.")
                     break
+                if mirror:
+                    frame = cv2.flip(frame, 1)
                 if frame.shape[1] > 640:                              # smaller picture = faster
                     frame = cv2.resize(frame, (640, int(frame.shape[0] * 640 / frame.shape[1])))
                 now = time.time() - start
+                if now > last_time:
+                    fps = 1 / (now - last_time) if fps == 0 else 0.9 * fps + 0.1 / (now - last_time)
+                last_time = now
                 gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)        # convert to grayscale
 
                 # 1. match every face to the student we already follow (nearest one)
@@ -290,7 +432,7 @@ with tab_live:
                     if len(near) > 0:
                         s = min(near, key=lambda s: np.hypot(s["cx"] - (x + w / 2), s["cy"] - (y + h / 2)))
                     else:
-                        s = {"id": None, "score": None, "state": "open", "closed_since": None, "seen": 0, "missed": 0}
+                        s = {"id": None, "score": None, "state": "open", "closed_since": None, "seen": 0, "missed": 0, "alerted": False}
                         students.append(s)
                     s.update(cx=x + w / 2, cy=y + h / 2, w=w, box=(x, y, w, h), found=True, missed=0)
                     s["seen"] += 1
@@ -300,7 +442,7 @@ with tab_live:
                     if chance is not None:
                         s["score"] = chance if s["score"] is None else 0.6 * s["score"] + 0.4 * chance
                         if s["score"] > 0.6:                          # clearly open
-                            s["state"], s["closed_since"] = "open", None
+                            s["state"], s["closed_since"], s["alerted"] = "open", None, False
                         elif s["score"] < 0.4 and s["state"] == "open":   # clearly closed
                             s["state"], s["closed_since"] = "closed", now
 
@@ -308,6 +450,7 @@ with tab_live:
                     if s["seen"] == 5:
                         student_count += 1
                         s["id"] = student_count
+                        summary["students"] = student_count
 
                 for s in students:
                     if not s["found"]:
@@ -319,37 +462,60 @@ with tab_live:
                 drowsy = []
                 for s in shown:
                     color = (0, 200, 0) if s["state"] == "open" else (0, 0, 255)
-                    text = "Student " + str(s["id"]) + ": " + s["state"] + " " + str(round(s["score"] * 100)) + "%"
+                    text = "Student " + str(s["id"]) + ": " + s["state"]
                     if s["state"] == "closed" and now - s["closed_since"] >= warn_after:
                         drowsy.append(s["id"])
                         text = "Student " + str(s["id"]) + ": DROWSY"
-                    draw_face(frame, *s["box"], color, text)
+                        if not s["alerted"]:                          # count each alert once
+                            s["alerted"] = True
+                            events.append((round(now, 1), s["id"]))
+                    draw_face(frame, *s["box"], color, text, show_eyes)
 
                 if len(shown) > 0:
                     log.append((now, sum(s["state"] == "open" for s in shown) / len(shown)))
 
-                # attention score = % of time eyes were open in the last 60 seconds
-                recent = [v for (t, v) in log if t > now - 60]
-                if len(recent) > 0:
-                    score_box.metric("Attention score (last 60 seconds)", str(round(100 * sum(recent) / len(recent))) + "%")
-
-                if len(shown) == 0:
-                    warning_box.info("No face found")
-                elif len(drowsy) > 0:
-                    warning_box.error("WARNING: Student " + ", ".join(str(d) for d in drowsy) + " looks drowsy!")
-                else:
-                    warning_box.success("Everyone looks attentive")
-
                 video_box.image(frame, channels="BGR")
+
+                # update the side panel 2 times per second (smooth and light)
+                if now - last_ui >= 0.4:
+                    last_ui = now
+                    recent = [v for (t, v) in log if t > now - 60]
+                    percent = round(100 * sum(recent) / len(recent)) if len(recent) > 0 else None
+                    show(ring_box, ring_html(percent))
+
+                    if len(shown) == 0:
+                        show(alert_box, alert_html("none", "🔍 Looking for a face... sit closer and add light"))
+                    elif len(drowsy) > 0:
+                        show(alert_box, alert_html("warn", "🚨 WARNING: Student " + ", ".join(str(d) for d in drowsy) + " looks drowsy!"))
+                    else:
+                        show(alert_box, alert_html("ok", "✅ Everyone looks attentive"))
+
+                    brightness = gray.mean()
+                    light = "Too dark" if brightness < 70 else "Too bright" if brightness > 190 else "Good"
+                    show(students_box, students_html(shown, drowsy))
+                    show(info_box, stats_html(round(fps), light, len(shown), len(events)))
         finally:
             camera.release()      # always switch the webcam off
 
-    # after the webcam is stopped: show the graph of the session
+    # after the webcam is stopped: show the summary of the session
     if not run and len(st.session_state.get("log", [])) > 0:
-        st.subheader("Session graph")
         df = pd.DataFrame(st.session_state["log"], columns=["seconds", "eyes_open"])
+        events = st.session_state.get("events", [])
+        show(st, "<h3>📊 Session summary</h3>")
+        m1, m2, m3, m4 = st.columns(4)
+        m1.metric("Duration", str(int(df["seconds"].max())) + " s")
+        m2.metric("Average attention", str(round(df["eyes_open"].mean() * 100)) + "%")
+        m3.metric("Drowsy alerts", len(events))
+        m4.metric("Students seen", st.session_state.get("summary", {}).get("students", 0))
+
         df["time (every 5 sec)"] = (df["seconds"] // 5 * 5).astype(int)
         graph = df.groupby("time (every 5 sec)")["eyes_open"].mean() * 100
-        st.line_chart(graph)
-        st.write("Average attention in this session:", round(df["eyes_open"].mean() * 100), "%")
-        st.download_button("Download log as CSV", df.to_csv(index=False), "attention_log.csv")
+        try:
+            st.area_chart(graph, color="#7C5CFF")
+        except TypeError:                                  # older Streamlit has no color option
+            st.area_chart(graph)
+
+        if len(events) > 0:
+            st.markdown("**Drowsy alerts**")
+            st.dataframe(pd.DataFrame(events, columns=["second", "student"]), hide_index=True)
+        st.download_button("⬇️ Download log as CSV", df.to_csv(index=False), "attention_log.csv")
