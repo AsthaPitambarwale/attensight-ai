@@ -122,6 +122,6 @@ Webcam frames are processed for prediction and are not intentionally stored as s
 
 ## Contibution
 
-Astha Pitambarwale(https://github.com/AsthaPitambarwale)
-Mansha Manglani(https://github.com/mansha19)
-Vivek Sanap(https://github.com/viveksanap04)
+- Astha Pitambarwale(https://github.com/AsthaPitambarwale)
+- Mansha Manglani(https://github.com/mansha19)
+- Vivek Sanap(https://github.com/viveksanap04)
