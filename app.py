@@ -1033,7 +1033,7 @@ def update_students(sess, gray, now):
         # 2. chance of open eyes, smoothed over time (about 0.15 seconds) so it does not flicker
         chance = face_open_chance(gray, x, y, w, h)
         if chance is not None:
-            alpha = 1 - np.exp(-(now - s["t"]) / 0.15)         # slow camera = trust the new picture more
+            alpha = min(0.5, 1 - np.exp(-(now - s["t"]) / 0.15))   # never fully trust one picture (slow online camera)
             s["score"] = chance if s["score"] is None else (1 - alpha) * s["score"] + alpha * chance
             s["t"] = now
             if s["score"] > 0.6:                              # clearly open
@@ -1052,7 +1052,7 @@ def update_students(sess, gray, now):
     shown = [s for s in sess["students"] if s["id"] is not None and s["found"] and s["score"] is not None]
     drowsy = []
     for s in shown:
-        if s["state"] == "closed" and now - s["closed_since"] >= warn_after:
+       if s["state"] == "closed" and s["score"] < 0.5 and now - s["closed_since"] >= warn_after:
             drowsy.append(s["id"])
             if not s["alerted"]:                              # count each alert once
                 s["alerted"] = True
@@ -1350,27 +1350,27 @@ with tab_live:
             if result and result.get("error"):
                 st.error("The browser could not open the camera: " + str(result["error"]) +
                          ". Allow the camera in your browser (lock icon next to the address) and try again.")
-            elif result and "image" in result and result["t"] != st.session_state.get("last_t", 0):
+                        elif result and "image" in result and result["t"] != st.session_state.get("last_t", 0):
+                st.session_state["last_t"] = result["t"]              # mark this picture as handled FIRST
                 sess = st.session_state["sess"]
                 data = base64.b64decode(result["image"].split(",")[1])
                 frame = cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_COLOR)
-                gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
-                now = time.time() - sess["start"]
-                shown, drowsy = update_students(sess, gray, now)
+                if frame is not None:                                 # skip broken pictures
+                    gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+                    now = time.time() - sess["start"]
+                    shown, drowsy = update_students(sess, gray, now)
 
-                # boxes that the browser draws on top of the video
-                overlay = []
-                for s in shown:
-                    (b, g, r), text = student_label(s, drowsy)
-                    x, y, w, h = s["box"]
-                    overlay.append({"x": int(x), "y": int(y), "w": int(w), "h": int(h), "label": text,
-                                    "color": "#%02X%02X%02X" % (r, g, b),
-                                    "eyes": [[int(ex), int(ey), int(es)] for (ex, ey, es) in eye_boxes(x, y, w, h)] if show_eyes else []})
-                st.session_state["overlay"] = overlay
-                st.session_state["panels"] = panel_html(sess, shown, drowsy, gray, now)
-                st.session_state["last_t"] = result["t"]
+                    # boxes that the browser draws on top of the video
+                    overlay = []
+                    for s in shown:
+                        (b, g, r), text = student_label(s, drowsy)
+                        x, y, w, h = s["box"]
+                        overlay.append({"x": int(x), "y": int(y), "w": int(w), "h": int(h), "label": text,
+                                        "color": "#%02X%02X%02X" % (r, g, b),
+                                        "eyes": [[int(ex), int(ey), int(es)] for (ex, ey, es) in eye_boxes(x, y, w, h)] if show_eyes else []})
+                    st.session_state["overlay"] = overlay
+                    st.session_state["panels"] = panel_html(sess, shown, drowsy, gray, now)
                 st.rerun()                                            # show the new boxes and ask for the next picture
-
             show_panels(st.session_state.get("panels") or idle_panels)
         else:
             st.session_state["was_running"] = False
@@ -1431,8 +1431,12 @@ with tab_live:
         m3.metric("Drowsy alerts", len(events))
         m4.metric("Students seen", sess["count"])
 
-        df["time (every 5 sec)"] = (df["seconds"] // 5 * 5).astype(int)
-        graph = df.groupby("time (every 5 sec)")["eyes_open"].mean() * 100
+        step = 1 if df["seconds"].max() < 30 else 5                  # short session = finer graph
+        name = "time (every " + str(step) + " sec)"
+        df[name] = (df["seconds"] // step * step).astype(int)
+        graph = df.groupby(name)["eyes_open"].mean() * 100
+        graph = graph.reindex(range(0, int(graph.index.max()) + step, step)).interpolate().bfill().ffill()   # no holes
+        graph.index.name = name
         try:
             st.area_chart(graph, color="#7C5CFF")
         except TypeError:                                  # older Streamlit has no color option
