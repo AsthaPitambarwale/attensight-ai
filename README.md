@@ -13,9 +13,7 @@ student_attentiveness/
 ├── haarcascade_frontalface_alt2.xml <- face finder file (keep it next to app.py)
 ├── style.css                        <- the design and animations (keep it next to app.py)
 ├── webcam_component/index.html      <- the browser camera used online (keep this folder!)
-├── requirements.txt                 <- packages for the web app (used by Render)
-├── requirements-notebook.txt        <- packages for the notebook (TensorFlow etc.)
-├── render.yaml                      <- Render deployment settings
+├── requirements.txt                 <- packages for the web app
 ├── .streamlit/config.toml           <- dark theme (copy this hidden folder too)
 ├── requirements.txt
 ├── eye_model.keras                  <- created by the notebook (step 8)
