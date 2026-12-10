@@ -1,4 +1,4 @@
-#AttenSight
+# AttenSight AI - Monitor System
 
 A small CNN decides if an eye is **open** or **closed**. A Streamlit web app uses it with your webcam to
 warn when a student looks **drowsy**, show an **attention score**, and draw a **graph** of the session.
