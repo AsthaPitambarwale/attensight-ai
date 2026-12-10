@@ -1,0 +1,117 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<style>
+  html, body { margin: 0; padding: 0; background: transparent; font-family: system-ui, sans-serif; color: #E8ECF8; overflow: hidden; }
+  #wrap { position: relative; width: 100%; aspect-ratio: 4 / 3; border-radius: 18px; overflow: hidden; background: #0d1328;
+          border: 1px solid rgba(255,255,255,.12); box-shadow: 0 0 0 1px rgba(124,92,255,.35), 0 18px 50px rgba(0,0,0,.5); box-sizing: border-box; }
+  video, #o { position: absolute; left: 0; top: 0; width: 100%; height: 100%; }
+  video { object-fit: fill; }
+  #msg { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center;
+         text-align: center; padding: 20px; color: #9AA6C7; font-size: 15px; background: rgba(255,255,255,.03); }
+  #msg .icon { font-size: 52px; margin-bottom: 8px; }
+</style>
+</head>
+<body>
+<div id="wrap">
+  <video id="v" autoplay playsinline muted></video>
+  <canvas id="o"></canvas>
+  <div id="msg"><div class="icon">📷</div><div id="msgtext">Camera is off</div></div>
+</div>
+<canvas id="cap" style="display:none"></canvas>
+
+<script>
+// ---- talk to Streamlit (the component protocol, no build tools needed) ----
+function post(type, extra) { window.parent.postMessage(Object.assign({ isStreamlitMessage: true, type: type }, extra), "*"); }
+function setHeight() { post("streamlit:setFrameHeight", { height: Math.ceil(wrap.getBoundingClientRect().height) + 4 }); }
+function setValue(value) { post("streamlit:setComponentValue", { value: value, dataType: "json" }); }
+
+const v = document.getElementById("v"), o = document.getElementById("o"), cap = document.getElementById("cap");
+const wrap = document.getElementById("wrap"), msg = document.getElementById("msg"), msgtext = document.getElementById("msgtext");
+const FRAME_WIDTH = 640;          // width of the pictures we send to Python
+
+let stream = null, running = false, mirror = true, args = { overlay: [], ack: 0 };
+let counter = 0, lastSent = 0, sentAt = 0, frameW = 0, frameH = 0, starting = false;
+
+// ---- camera on / off ----
+async function startCamera() {
+  if (stream || starting) return;
+  starting = true;
+  msg.style.display = "flex"; msgtext.textContent = "Asking for camera permission...";
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({ video: { width: { ideal: 1280 }, height: { ideal: 720 } }, audio: false });
+    v.srcObject = stream;
+    await v.play();
+    wrap.style.aspectRatio = v.videoWidth + " / " + v.videoHeight;
+    msg.style.display = "none";
+    setHeight();
+  } catch (e) {
+    stream = null;
+    msgtext.textContent = "Camera error: " + e.message;
+    counter += 1;
+    setValue({ error: e.name + ": " + e.message, t: counter });
+  }
+  starting = false;
+}
+function stopCamera() {
+  if (stream) { stream.getTracks().forEach(t => t.stop()); stream = null; }
+  v.srcObject = null;
+  o.getContext("2d").clearRect(0, 0, o.width, o.height);
+  msg.style.display = "flex"; msgtext.textContent = "Camera is off";
+}
+
+// ---- send one picture to Python (only after Python answered the last one) ----
+function sendFrame() {
+  const w = Math.min(FRAME_WIDTH, v.videoWidth), h = Math.round(w * v.videoHeight / v.videoWidth);
+  cap.width = w; cap.height = h;
+  const c = cap.getContext("2d");
+  if (mirror) { c.translate(w, 0); c.scale(-1, 1); }
+  c.drawImage(v, 0, 0, w, h);
+  c.setTransform(1, 0, 0, 1, 0, 0);
+  frameW = w; frameH = h;
+  counter += 1; lastSent = counter; sentAt = Date.now();
+  setValue({ t: counter, image: cap.toDataURL("image/jpeg", 0.6), w: w, h: h });
+}
+setInterval(function () {
+  if (!running || !stream || v.readyState < 2 || !v.videoWidth) return;
+  if (args.ack === lastSent || Date.now() - sentAt > 4000) sendFrame();   // 4 s timeout so it never gets stuck
+}, 100);
+
+// ---- draw boxes that Python found ----
+function draw() {
+  const w = o.width = wrap.clientWidth, h = o.height = wrap.clientHeight;
+  const ctx = o.getContext("2d");
+  ctx.clearRect(0, 0, w, h);
+  if (!running || !frameW) return;
+  const sx = w / frameW, sy = h / frameH;
+  (args.overlay || []).forEach(function (b) {
+    ctx.strokeStyle = b.color; ctx.lineWidth = 2;
+    ctx.strokeRect(b.x * sx, b.y * sy, b.w * sx, b.h * sy);
+    ctx.lineWidth = 1;
+    (b.eyes || []).forEach(function (e) { ctx.strokeRect(e[0] * sx, e[1] * sy, e[2] * sx, e[2] * sy); });
+    ctx.font = "bold 14px system-ui, sans-serif";
+    const tw = ctx.measureText(b.label).width + 12, ty = Math.max(b.y * sy - 24, 2);
+    ctx.fillStyle = "rgba(11,16,32,.8)"; ctx.fillRect(b.x * sx, ty, tw, 22);
+    ctx.fillStyle = b.color; ctx.fillText(b.label, b.x * sx + 6, ty + 16);
+  });
+}
+
+// ---- Streamlit sends new settings and boxes here ----
+window.addEventListener("message", function (ev) {
+  if (!ev.data || ev.data.type !== "streamlit:render") return;
+  args = ev.data.args || {};
+  mirror = args.mirror !== false;
+  v.style.transform = mirror ? "scaleX(-1)" : "none";
+  const wasRunning = running;
+  running = !!args.running;
+  if (running) startCamera(); else if (wasRunning || stream) stopCamera();
+  draw();
+});
+window.addEventListener("resize", function () { setHeight(); draw(); });
+
+post("streamlit:componentReady", { apiVersion: 1 });
+setHeight();
+</script>
+</body>
+</html>

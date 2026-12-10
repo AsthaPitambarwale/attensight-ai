@@ -1,4 +1,4 @@
-# AttenSight AI(Student Attentiveness Monitor)
+#AttenSight
 
 A small CNN decides if an eye is **open** or **closed**. A Streamlit web app uses it with your webcam to
 warn when a student looks **drowsy**, show an **attention score**, and draw a **graph** of the session.
@@ -12,6 +12,10 @@ student_attentiveness/
 ├── app.py                           <- Streamlit web app
 ├── haarcascade_frontalface_alt2.xml <- face finder file (keep it next to app.py)
 ├── style.css                        <- the design and animations (keep it next to app.py)
+├── webcam_component/index.html      <- the browser camera used online (keep this folder!)
+├── requirements.txt                 <- packages for the web app (used by Render)
+├── requirements-notebook.txt        <- packages for the notebook (TensorFlow etc.)
+├── render.yaml                      <- Render deployment settings
 ├── .streamlit/config.toml           <- dark theme (copy this hidden folder too)
 ├── requirements.txt
 ├── eye_model.keras                  <- created by the notebook (step 8)
@@ -22,7 +26,7 @@ student_attentiveness/
 
 ## How to run
 
-1. Install once: `pip install -r requirements.txt`
+1. Install once: `pip install -r requirements-notebook.txt`
 2. Open `student_attentiveness.ipynb` and click **Run All**.
    It trains, tests, and saves `eye_model.keras` and `eye_weights.npz`.
    (TensorFlow is needed only in the notebook. The app does not use it.)
@@ -36,7 +40,7 @@ If you ran an older notebook, run the new one again. The app needs the new `eye_
 The design lives in `style.css`. The app still works if you delete it, only plain.
 Copy the hidden folder `.streamlit` into your project as well. It gives the dark theme.
 
-**Sidebar (settings):** drowsy warning seconds, camera choice (Auto / 0 / 1 / 2), mirror view,
+**Sidebar (settings):** drowsy warning seconds, camera source (Server webcam = fastest on your PC, Browser camera = also works online), camera number, mirror view,
 show eye boxes, model status (calibration ON or OFF) and tips.
 
 | Tab | What it does |
@@ -87,6 +91,31 @@ Results from my test runs (yours will differ a little):
   against about 65% for a model without equalization and augmentation. This is a simulation,
   not a real webcam test.
 
+## Deploy on Render (online)
+
+The camera runs **in the visitor's browser**, so it works online. (The "Server webcam" only exists on your own PC.)
+
+1. Push the project to GitHub (see "Dataset and GitHub" below). Make sure these are in the repository:
+   `app.py`, `style.css`, `eye_weights.npz` (your own file, made by the notebook), `haarcascade_frontalface_alt2.xml`,
+   the folder `webcam_component`, the folder `.streamlit`, `requirements.txt` and `render.yaml`.
+2. On render.com choose **New + → Web Service**, connect the repository and use:
+   - Build command: `pip install -r requirements.txt`
+   - Start command: `streamlit run app.py --server.port $PORT --server.address 0.0.0.0 --server.headless true`
+   - Environment variable: `PYTHON_VERSION` = `3.12.8`
+   (Or choose **New + → Blueprint**. Render then reads `render.yaml` and fills this in for you.)
+3. Open the Render link. Click **Start webcam** and press **Allow** when the browser asks for the camera.
+   The link starts with `https`, which browsers need for camera access.
+
+What works online:
+- Live webcam, drowsy alerts, attention ring, session summary and CSV, Webcam photo, Upload photo.
+- **Calibrate is switched off online**, because every visitor would share the same server folder
+  (and photos of people must not be stored there). Calibrate on your own PC if you want.
+
+Speed: online the app processes about 1 picture per second (more on a paid Render plan, or on your own PC).
+That is enough for drowsiness (seconds), but too slow to see single blinks.
+On Render's free plan the app sleeps when nobody uses it and takes about a minute to wake up.
+Pictures are processed in memory and are not saved.
+
 ## Dataset and GitHub
 
 The dataset (about 85,000 images) is too big for GitHub, so it is **not** uploaded.
@@ -107,6 +136,8 @@ and `eye_weights.npz` (about 1.6 MB), so the app can run without training.
 |---|---|
 | `eye_weights.npz not found` or "old notebook" message | Run the new notebook (step 8) |
 | Page stays on "Running ..." / loads very slowly | Close old browser tabs and old terminals running Streamlit (Ctrl + C), then start again from the project folder. Make sure `haarcascade_frontalface_alt2.xml` is next to `app.py`. The first start can take about 30 seconds while libraries load |
+| Online: "The browser could not open the camera" | Click the lock icon next to the address, allow the camera, reload. Close other apps that use the camera |
+| Online: upload gives a 403 error | Add `--server.enableXsrfProtection false` to the start command |
 | Webcam does not start / "Could not open the webcam" | Only ONE program can use the camera at a time. Close Zoom / Teams and any browser tab with a camera icon or red dot on it. Then try again. The app tries cameras 0, 1 and 2 by itself. Windows: Settings → Privacy → Camera → allow desktop apps |
 | "No face found" | More light in front of you, sit a bit closer, look at the camera |
 | Open / closed is often wrong | Use the **Calibrate** tab |
@@ -116,7 +147,7 @@ and `eye_weights.npz` (about 1.6 MB), so the app can run without training.
 | MemoryError in the notebook | Lower `400` to `200` in step 2 |
 | Slow with many faces | Fewer students in the frame |
 
-## Limits
+## Limits (say them honestly)
 - The model learned from infrared close-up photos, so normal webcams can be less accurate. Calibration helps.
 - The face finder is a simple classic one (Haar). It can miss side faces, masks and very dark rooms.
 - Closed eyes do not always mean inattentive (looking down at notes). That is why we need a few seconds.
