@@ -151,3 +151,7 @@ and `eye_weights.npz` (about 1.6 MB), so the app can run without training.
 - Closed eyes do not always mean inattentive (looking down at notes). That is why we need a few seconds.
 - Monitoring students needs their permission (privacy). The app does not save video.
 - This is a learning project, not a certified safety system.
+
+  ## Contributors
+- [Astha Pitambarwale](https://github.com/AsthaPitambarwale)
+- [Mansha](https://github.com/mansha19)
