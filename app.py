@@ -778,6 +778,7 @@ with st.sidebar:
     """, unsafe_allow_html=True)
 
 
+        
     # --------------------------------------------------------
     # 02 — CAMERA CONFIGURATION
     # --------------------------------------------------------
@@ -800,8 +801,9 @@ with st.sidebar:
                 🌐 Browser Camera
             </div>
             <div class="card-description">
-                Online deployment detected. The browser camera
-                will be used to capture video.
+                Online deployment detected. Browser camera
+                is selected automatically. Allow camera
+                permission in your browser to start monitoring.
             </div>
         </div>
         """, unsafe_allow_html=True)
@@ -810,13 +812,13 @@ with st.sidebar:
 
         camera_source = st.radio(
             "Choose camera source",
-            ["Server webcam", "Browser camera"],
+            ["Browser camera", "Server webcam"],
             index=0,
             key="camera_source",
             help=(
-                "Server webcam accesses the computer running "
-                "Streamlit. Browser camera accesses the "
-                "camera through your browser."
+                "Browser camera accesses the user's camera "
+                "through their browser. Server webcam accesses "
+                "the computer running Streamlit."
             )
         )
 
@@ -832,6 +834,11 @@ with st.sidebar:
 
         else:
             camera_choice = "Auto"
+
+
+    # --------------------------------------------------------
+    # 03 — DISPLAY PREFERENCES
+    # --------------------------------------------------------
 
     st.markdown("""
     <div class="glass-section">
@@ -853,7 +860,6 @@ with st.sidebar:
         key="show_eyes",
         help="Display detected eye bounding boxes."
     )
-
     # --------------------------------------------------------
     # 04 — NEURAL ENGINE
     # --------------------------------------------------------
