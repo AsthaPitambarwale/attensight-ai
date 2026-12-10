@@ -781,78 +781,79 @@ with st.sidebar:
     # --------------------------------------------------------
     # 02 — CAMERA CONFIGURATION
     # --------------------------------------------------------
+    st.markdown("""
+<div class="glass-section">
+    <span class="section-index">02</span>
+    CAMERA CONFIGURATION
+</div>
+""", unsafe_allow_html=True)
+
+if ON_CLOUD:
+
+    camera_source = "Browser camera"
+    camera_choice = "Auto"
 
     st.markdown("""
-    <div class="glass-section">
-        <span class="section-index">02</span>
-        CAMERA CONFIGURATION
+    <div class="glass-card">
+        <div class="card-heading">
+            🌐 Browser Camera
+        </div>
+        <div class="card-description">
+            Browser camera is selected automatically.
+            Allow camera permission in your browser to
+            start monitoring.
+        </div>
     </div>
     """, unsafe_allow_html=True)
 
-    if ON_CLOUD:
+else:
 
-        camera_source = "Browser camera"
-        camera_choice = "Auto"
+    camera_source = st.radio(
+        "Choose camera source",
+        ["Browser camera", "Server webcam"],
+        index=0,
+        key="camera_source",
+        help=(
+            "Browser camera accesses the user's camera "
+            "through their browser. Server webcam accesses "
+            "the computer running Streamlit."
+        )
+    )
 
-        st.markdown("""
-        <div class="glass-card">
-            <div class="card-heading">
-                🌐 Browser Camera
-            </div>
-            <div class="card-description">
-                Online deployment detected. The browser camera
-                will be used to capture video.
-            </div>
-        </div>
-        """, unsafe_allow_html=True)
+    if camera_source == "Server webcam":
 
-    else:
-
-        camera_source = st.radio(
-            "Choose camera source",
-            ["Server webcam", "Browser camera"],
+        camera_choice = st.selectbox(
+            "Camera device",
+            ["Auto", "0", "1", "2"],
             index=0,
-            key="camera_source",
-            help=(
-                "Server webcam accesses the computer running "
-                "Streamlit. Browser camera accesses the "
-                "camera through your browser."
-            )
+            key="camera_choice",
+            help="Select Auto to find the first working camera."
         )
 
-        if camera_source == "Server webcam":
+    else:
+        camera_choice = "Auto"
 
-            camera_choice = st.selectbox(
-                "Camera device",
-                ["Auto", "0", "1", "2"],
-                index=0,
-                key="camera_choice",
-                help="Select Auto to find the first working camera."
-            )
 
-        else:
-            camera_choice = "Auto"
+st.markdown("""
+<div class="glass-section">
+    <span class="section-index">03</span>
+    DISPLAY PREFERENCES
+</div>
+""", unsafe_allow_html=True)
 
-    st.markdown("""
-    <div class="glass-section">
-        <span class="section-index">03</span>
-        DISPLAY PREFERENCES
-    </div>
-    """, unsafe_allow_html=True)
+mirror = st.toggle(
+    "🪞 Mirror view",
+    value=True,
+    key="mirror",
+    help="Display the camera like a selfie mirror."
+)
 
-    mirror = st.toggle(
-        "🪞 Mirror view",
-        value=True,
-        key="mirror",
-        help="Display the camera like a selfie mirror."
-    )
-
-    show_eyes = st.toggle(
-        "👁️ Show eye boxes",
-        value=True,
-        key="show_eyes",
-        help="Display detected eye bounding boxes."
-    )
+show_eyes = st.toggle(
+    "👁️ Show eye boxes",
+    value=True,
+    key="show_eyes",
+    help="Display detected eye bounding boxes."
+)
 
     # --------------------------------------------------------
     # 04 — NEURAL ENGINE
