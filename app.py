@@ -26,6 +26,14 @@ def show(box, text):                  # box = st or an st.empty() placeholder
 if os.path.exists("style.css"):
     show(st, "<style>" + open("style.css").read() + "</style>")
 
+# stops the grey "stale" flash and the animations that restart every time the panels update
+st.markdown("""
+<style>
+[data-stale="true"], .stale-element { opacity: 1 !important; transition: none !important; }
+.ring, .student, .card, .stats, .stat { animation: none !important; }
+</style>
+""", unsafe_allow_html=True)
+
 show(st, """
 
 <section class="hero">
@@ -1052,7 +1060,7 @@ def update_students(sess, gray, now):
     shown = [s for s in sess["students"] if s["id"] is not None and s["found"] and s["score"] is not None]
     drowsy = []
     for s in shown:
-       if s["state"] == "closed" and s["score"] < 0.5 and now - s["closed_since"] >= warn_after:
+        if s["state"] == "closed" and s["score"] < 0.5 and now - s["closed_since"] >= warn_after:
             drowsy.append(s["id"])
             if not s["alerted"]:                              # count each alert once
                 s["alerted"] = True
@@ -1308,81 +1316,97 @@ with tab_calibrate:
                 os.remove("my_head.npz")
                 st.success("Calibration removed. Reload the page.")
 
+
+# ---------- Panels shared by both live modes ----------
+IDLE_PANELS = (ring_html(None), alert_html("none", "📴 Camera is off. Switch on <b>Start webcam</b> to begin."), "", "")
+
+def show_panels(boxes, panels):      # boxes = 4 placeholders, panels = (ring, banner, student cards, stats)
+    for box, text in zip(boxes, panels):
+        show(box, text)
+
+
+# ---------- Browser camera as a FRAGMENT ----------
+# Only this small block reruns for every picture. The side panels are drawn FIRST from the last
+# saved result, so they never go blank while the new picture is being processed (that was the glitch).
+@st.fragment
+def browser_live(run):
+    col_video, col_stats = st.columns([3, 2], gap="large")
+
+    # 1. draw the last known panels immediately (same elements every time = no flicker)
+    with col_stats:
+        panels = (st.session_state.get("panels") if run else None) or IDLE_PANELS
+        for part in panels:
+            show(st, part)
+
+    # 2. badge + browser camera
+    with col_video:
+        show(st, BADGE_LIVE if run else BADGE_OFF)
+        result = browser_camera(running=run, mirror=mirror,
+                                overlay=st.session_state.get("overlay", []),
+                                ack=st.session_state.get("last_t", 0),
+                                key="browser_camera", default=None)
+
+    if not run:
+        st.session_state["was_running"] = False
+        st.session_state["overlay"] = []
+        st.session_state["panels"] = None
+        return
+
+    if not st.session_state.get("was_running"):                   # the camera was just switched on
+        st.session_state["sess"] = new_session()
+        st.session_state["overlay"] = []
+        st.session_state["panels"] = None
+        st.session_state["was_running"] = True
+        st.rerun(scope="fragment")
+
+    # 3. process the new picture (the panels above stay on screen meanwhile)
+    if result and result.get("error"):
+        st.error("The browser could not open the camera: " + str(result["error"]) +
+                 ". Allow the camera in your browser (lock icon next to the address) and try again.")
+    elif result and "image" in result and result["t"] != st.session_state.get("last_t", 0):
+        st.session_state["last_t"] = result["t"]                  # mark this picture as handled FIRST
+        sess = st.session_state["sess"]
+        data = base64.b64decode(result["image"].split(",")[1])
+        frame = cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_COLOR)
+        if frame is not None:                                     # skip broken pictures
+            gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+            now = time.time() - sess["start"]
+            shown, drowsy = update_students(sess, gray, now)
+
+            # boxes that the browser draws on top of the video
+            overlay = []
+            for s in shown:
+                (b, g, r), text = student_label(s, drowsy)
+                x, y, w, h = s["box"]
+                overlay.append({"x": int(x), "y": int(y), "w": int(w), "h": int(h), "label": text,
+                                "color": "#%02X%02X%02X" % (r, g, b),
+                                "eyes": [[int(ex), int(ey), int(es)] for (ex, ey, es) in eye_boxes(x, y, w, h)] if show_eyes else []})
+            st.session_state["overlay"] = overlay
+            st.session_state["panels"] = panel_html(sess, shown, drowsy, gray, now)
+        st.rerun(scope="fragment")                                # next run draws the new panels first
+
+
 # ---------- Tab 1: live webcam ----------
 with tab_live:
     run = st.toggle("▶ Start webcam")
 
-    col_video, col_stats = st.columns([3, 2], gap="large")
-    with col_video:
-        badge_box = st.empty()       # LIVE badge
-        video_box = st.empty()       # live video (server webcam) or the browser camera
-    with col_stats:
-        ring_box = st.empty()        # attention ring
-        alert_box = st.empty()       # warning banner
-        students_box = st.empty()    # one card per student
-        info_box = st.empty()        # fps, light, faces, alerts
-
-    def show_panels(panels):         # panels = (ring, banner, student cards, stats)
-        show(ring_box, panels[0])
-        show(alert_box, panels[1])
-        show(students_box, panels[2])
-        show(info_box, panels[3])
-
-    idle_panels = (ring_html(None), alert_html("none", "📴 Camera is off. Switch on <b>Start webcam</b> to begin."), "", "")
-
     # ===== A. Browser camera (works online) =====
     if camera_source == "Browser camera":
-        show(badge_box, BADGE_LIVE if run else BADGE_OFF)
-        with col_video:
-            result = browser_camera(running=run, mirror=mirror,
-                                    overlay=st.session_state.get("overlay", []),
-                                    ack=st.session_state.get("last_t", 0),
-                                    key="browser_camera", default=None)
+        browser_live(run)
 
-        if run:
-            if not st.session_state.get("was_running"):               # the camera was just switched on
-                st.session_state["sess"] = new_session()
-                st.session_state["overlay"] = []
-                st.session_state["panels"] = None
-                st.session_state["was_running"] = True
-                st.rerun()
-
-            if result and result.get("error"):
-                st.error("The browser could not open the camera: " + str(result["error"]) +
-                         ". Allow the camera in your browser (lock icon next to the address) and try again.")
-            elif result and "image" in result and result["t"] != st.session_state.get("last_t", 0):
-                st.session_state["last_t"] = result["t"]              # mark this picture as handled FIRST
-                sess = st.session_state["sess"]
-                data = base64.b64decode(result["image"].split(",")[1])
-                frame = cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_COLOR)
-                if frame is not None:                                 # skip broken pictures
-                    gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
-                    now = time.time() - sess["start"]
-                    shown, drowsy = update_students(sess, gray, now)
-
-                    # boxes that the browser draws on top of the video
-                    overlay = []
-                    for s in shown:
-                        (b, g, r), text = student_label(s, drowsy)
-                        x, y, w, h = s["box"]
-                        overlay.append({"x": int(x), "y": int(y), "w": int(w), "h": int(h), "label": text,
-                                        "color": "#%02X%02X%02X" % (r, g, b),
-                                        "eyes": [[int(ex), int(ey), int(es)] for (ex, ey, es) in eye_boxes(x, y, w, h)] if show_eyes else []})
-                    st.session_state["overlay"] = overlay
-                    st.session_state["panels"] = panel_html(sess, shown, drowsy, gray, now)
-                st.rerun()                                            # show the new boxes and ask for the next picture
-            show_panels(st.session_state.get("panels") or idle_panels)
-        else:
-            st.session_state["was_running"] = False
-            st.session_state["overlay"] = []
-            show_panels(idle_panels)
-
-    # ===== B. Server webcam (only on your own computer) =====
+    # ===== B. Server webcam (only on your own computer) - same as before =====
     else:
+        col_video, col_stats = st.columns([3, 2], gap="large")
+        with col_video:
+            badge_box = st.empty()
+            video_box = st.empty()
+        with col_stats:
+            boxes = (st.empty(), st.empty(), st.empty(), st.empty())
+
         if not run:                  # camera is off: show a calm placeholder
             show(badge_box, BADGE_OFF)
             show(video_box, CAM_OFF)
-            show_panels(idle_panels)
+            show_panels(boxes, IDLE_PANELS)
 
         camera = open_camera() if run else None
         if run and camera is None:
@@ -1415,7 +1439,7 @@ with tab_live:
                     # update the side panel 2 times per second (smooth and light)
                     if now - last_ui >= 0.4:
                         last_ui = now
-                        show_panels(panel_html(sess, shown, drowsy, gray, now))
+                        show_panels(boxes, panel_html(sess, shown, drowsy, gray, now))
             finally:
                 camera.release()      # always switch the webcam off
 
