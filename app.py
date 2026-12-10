@@ -1350,7 +1350,7 @@ with tab_live:
             if result and result.get("error"):
                 st.error("The browser could not open the camera: " + str(result["error"]) +
                          ". Allow the camera in your browser (lock icon next to the address) and try again.")
-                        elif result and "image" in result and result["t"] != st.session_state.get("last_t", 0):
+            elif result and "image" in result and result["t"] != st.session_state.get("last_t", 0):
                 st.session_state["last_t"] = result["t"]              # mark this picture as handled FIRST
                 sess = st.session_state["sess"]
                 data = base64.b64decode(result["image"].split(",")[1])
