@@ -777,7 +777,7 @@ with st.sidebar:
     </div>
     """, unsafe_allow_html=True)
 
-    
+
     # --------------------------------------------------------
     # 02 — CAMERA CONFIGURATION
     # --------------------------------------------------------
@@ -800,9 +800,8 @@ with st.sidebar:
                 🌐 Browser Camera
             </div>
             <div class="card-description">
-                Online deployment detected. Browser camera
-                is selected automatically. Allow camera
-                permission in your browser to start monitoring.
+                Online deployment detected. The browser camera
+                will be used to capture video.
             </div>
         </div>
         """, unsafe_allow_html=True)
@@ -811,13 +810,13 @@ with st.sidebar:
 
         camera_source = st.radio(
             "Choose camera source",
-            ["Browser camera", "Server webcam"],
+            ["Server webcam", "Browser camera"],
             index=0,
             key="camera_source",
             help=(
-                "Browser camera accesses the user's camera "
-                "through their browser. Server webcam accesses "
-                "the computer running Streamlit."
+                "Server webcam accesses the computer running "
+                "Streamlit. Browser camera accesses the "
+                "camera through your browser."
             )
         )
 
@@ -833,11 +832,6 @@ with st.sidebar:
 
         else:
             camera_choice = "Auto"
-
-
-    # --------------------------------------------------------
-    # 03 — DISPLAY PREFERENCES
-    # --------------------------------------------------------
 
     st.markdown("""
     <div class="glass-section">
@@ -1039,7 +1033,7 @@ def update_students(sess, gray, now):
         if len(near) > 0:
             s = min(near, key=lambda s: np.hypot(s["cx"] - (x + w / 2), s["cy"] - (y + h / 2)))
         else:
-            s = {"id": None, "score": None, "state": "open", "closed_since": None, "seen": 0, "alerted": False, "first": now, "t": now}
+            s = {"id": None, "score": None, "state": "open", "closed_since": None, "seen": 0, "alerted": False, "first": now, "t": now, "base": None, "rel": 1.0}
             students.append(s)
         s.update(cx=x + w / 2, cy=y + h / 2, w=w, box=(x, y, w, h), found=True, last_found=now)
         s["seen"] += 1
@@ -1048,11 +1042,23 @@ def update_students(sess, gray, now):
         chance = face_open_chance(gray, x, y, w, h)
         if chance is not None:
             alpha = min(0.5, 1 - np.exp(-(now - s["t"]) / 0.15))   # never fully trust one picture (slow online camera)
+            dt = now - s["t"]
             s["score"] = chance if s["score"] is None else (1 - alpha) * s["score"] + alpha * chance
             s["t"] = now
-            if s["score"] > 0.6:                              # clearly open
+
+            # personal baseline = how THIS person's open eyes score on THIS camera
+            # (the model was trained on infrared photos, so a normal webcam often gives low scores)
+            if s["base"] is None:
+                s["base"] = s["score"]
+            elif s["score"] > s["base"]:
+                s["base"] += 0.3 * (s["score"] - s["base"])                          # rises fast
+            else:
+                s["base"] -= (s["base"] - s["score"]) * (1 - np.exp(-dt / 120))      # falls very slowly
+            s["rel"] = s["score"] / max(s["base"], 0.15)      # 1.0 = as open as usual, 0 = fully closed
+
+            if s["rel"] > 0.75:                               # clearly open
                 s["state"], s["closed_since"], s["alerted"] = "open", None, False
-            elif s["score"] < 0.4 and s["state"] == "open":   # clearly closed
+            elif s["rel"] < 0.55 and s["state"] == "open":    # clearly closed
                 s["state"], s["closed_since"] = "closed", now
 
         # a face must be seen at least 3 times over 0.6 seconds to count (ignores false faces)
@@ -1066,7 +1072,7 @@ def update_students(sess, gray, now):
     shown = [s for s in sess["students"] if s["id"] is not None and s["found"] and s["score"] is not None]
     drowsy = []
     for s in shown:
-        if s["state"] == "closed" and s["score"] < 0.5 and now - s["closed_since"] >= warn_after:
+        if s["state"] == "closed" and s["rel"] < 0.65 and now - s["first"] >= 5 and now - s["closed_since"] >= warn_after:
             drowsy.append(s["id"])
             if not s["alerted"]:                              # count each alert once
                 s["alerted"] = True
@@ -1120,7 +1126,7 @@ def students_html(shown, drowsy):
         color = "#EF4444" if (is_drowsy or s["state"] == "closed") else "#22C55E"
         tag = "DROWSY" if is_drowsy else s["state"].upper()
         css = "student drowsy" if is_drowsy else "student"
-        pct = round(s["score"] * 100)
+        pct = round(min(1, s["rel"]) * 100)
         out += (f'<div class="{css}"><div class="avatar" style="background:{color}33;color:{color}">{s["id"]}</div>'
                 f'<div style="flex:1"><div class="s-title">Student {s["id"]}<span class="tag" style="color:{color}">{tag}</span></div>'
                 f'<div class="bar"><span style="width:{pct}%;background:{color}"></span></div></div>'
